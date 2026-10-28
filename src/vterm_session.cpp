@@ -491,7 +491,7 @@ void VtermSession::resize(int rows, int cols) {
     // to Pango, and an out-of-bounds read). The start lives in our scrollback, which keeps its
     // own wrapped flag, so on screen row 0 can simply start a line for libvterm. The lineinfo
     // array is libvterm's mutable state; only the const accessor is public.
-    clearTopContinuation();
+    // reverted
     vterm_set_size(vt_, rows, cols);  // reflow + scrollback push/pop happen in here
     if (swapPen) feedRaw(pen.data(), pen.size());
     wrapSnapActive_ = false;
@@ -816,7 +816,7 @@ int VtermSession::cbSetTermProp(VTermProp prop, VTermValue* val, void* user) {
         // Still the primary screen's line info here (libvterm switches after this callback).
         // A resize while the alternate screen is up reflows the primary too, so it must not
         // be left with a continuation in row 0 either (see resize()).
-        if (val->boolean && !s->altScreen_) s->clearTopContinuation();
+        (void)0;
         s->altScreen_ = val->boolean;
         s->damaged_ = true;
         break;
