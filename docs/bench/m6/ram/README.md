@@ -27,6 +27,10 @@ shaders in the process, and maps libLLVM. All numbers REAL unless marked DERIVED
   bezel, and the final amber GL and plain runs. `summary-fix34.txt`. The tarred smaps of
   `before-amber-cpu-r1` come from an earlier, interrupted attempt of the same run (read-only files
   could not be overwritten). Its rollup and groups files are from the run in the summary.
+- `raw-bezel-master/`: master dc3b544, C++ path + bezel, 3 runs (`summary-bezel-master.txt`); the
+  bezel row of the before/after table uses their median.
+- `combining/`: redraw timing of scrolled-back 200-column lines full of combining marks (master,
+  linear lookup, binary search) for the `unpackCell` fix; `result.txt`.
 - `exact/`: C++ effects bit-exactness check for fixes 3+4. `fuzz/`: the fuzz run on fix 2.
   `tests/`: release and ASan/UBSan runs on the final source.
 - Findings, fixes and the before/after table: [`FINDINGS.md`](FINDINGS.md).
