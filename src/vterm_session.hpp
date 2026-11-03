@@ -50,6 +50,11 @@ int libvtermWidth(uint32_t cp);
 // zero-width character on its own). Probed and cached like libvtermWidth.
 bool libvtermZeroWidth(uint32_t cp);
 
+// Scrollback side array: records of VTERM_MAX_CHARS_PER_CELL uint32s (column, chars[1..5]),
+// stored in increasing column order. Binary search; returns the record index of `col`, or
+// `records` when the column has none. Declared here for the tests.
+size_t sbExtraFind(const uint32_t* extra, size_t records, uint32_t col);
+
 class VtermSession : public LineSource {
 public:
     VtermSession(int rows, int cols);
@@ -160,7 +165,7 @@ private:
     };
     struct SbLine {
         std::vector<SbCell> cells;    // trailing blank cells trimmed
-        std::vector<uint32_t> extra;  // per combining cell: column, chars[1..5]
+        std::vector<uint32_t> extra;  // per combining cell, in column order: column, chars[1..5]
         bool wrapped = false;         // continues on the next line
     };
     static void packCell(const VTermScreenCell& c, int col, SbLine& line);
