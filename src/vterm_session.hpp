@@ -37,6 +37,7 @@ std::string sanitizePaste(const std::string& text);
 // Limits against hostile or runaway input.
 constexpr size_t kMaxTitleBytes = 4096;            // OSC 0/2 window title
 constexpr size_t kMaxScrollbackLines = 100000;     // scrollback-lines setting / --scrollback (M5 stopgap: was 1,000,000)
+constexpr size_t kDefaultScrollbackLines = 5000;   // when settings.ini and --scrollback give none (M6: was 10,000)
 // Negative -> 0, above kMaxScrollbackLines -> kMaxScrollbackLines.
 size_t clampScrollbackLines(long long requested);
 // Child side of spawn(): closes every fd >= 3 (close_range, or close() up to maxFd).
@@ -265,7 +266,7 @@ private:
     bool havePalette_ = false;
     float minFgGrey_ = 0.0f;
     std::deque<SbLine> sb_;
-    size_t sbLimit_ = 10000;
+    size_t sbLimit_ = kDefaultScrollbackLines;
     long pushed_ = 0;  // lines ever pushed to the scrollback (minus popped)
     unsigned long epoch_ = 0;  // bumped when scrollback lines are popped/cleared or on resize
 };
