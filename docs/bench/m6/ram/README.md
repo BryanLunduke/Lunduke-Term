@@ -5,7 +5,8 @@ every GL number is Mesa llvmpipe (LLVM 19), which keeps textures, framebuffers a
 shaders in the process, and maps libLLVM. All numbers REAL unless marked DERIVED. kB from
 `/proc/PID/smaps_rollup` (Rss, Pss, Private_Dirty) and `/proc/PID/smaps` grouped by mapping
 (`smaps-group.sh`). The terminal process only (not its shell). Lunduke Terminal settings: empty
-`XDG_CONFIG_HOME` (defaults; window 1280x800, scrollback 10000).
+`XDG_CONFIG_HOME` (defaults; window 1280x800, scrollback 10000, the default until the PR #8
+review; `raw-sb5000/` is the one set run with the new 5000 default, see `summary-sb5000.txt`).
 
 - `measure.sh LABEL OUTDIR -- CMD`: snapshot "fresh" at t=8 s (no output yet), "after" at t=30 s
   (from t=10 s the shell prints `seq 1 20000` and `cat src/*.cpp`, ~25k lines).
@@ -30,6 +31,8 @@ shaders in the process, and maps libLLVM. All numbers REAL unless marked DERIVED
   bezel, and the final amber GL and plain runs. `summary-fix34.txt`.
 - `raw-bezel-master/`: master dc3b544, C++ path + bezel, 3 runs (`summary-bezel-master.txt`); the
   bezel row of the before/after table uses their median.
+- `raw-sb5000/`, `run-sb5000.sh`: the head with the 5000-line default (amber GL, C++ path, C++ +
+  bezel, plain), and the head with `--scrollback 10000` + bezel x2. `summary-sb5000.txt`.
 - `combining/`: redraw timing of scrolled-back 200-column lines full of combining marks (master,
   linear lookup, binary search) for the `unpackCell` fix; `result.txt`.
 - `exact/`: C++ effects bit-exactness check for fixes 3+4. `fuzz/`: the fuzz run on fix 2.

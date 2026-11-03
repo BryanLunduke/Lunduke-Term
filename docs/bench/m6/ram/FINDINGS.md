@@ -1,7 +1,9 @@
 # M6 item 6: where Lunduke Terminal's memory goes (findings)
 
 Box: Debian 13 VM, Xvfb, **no GPU**, so every GL number is Mesa llvmpipe. One tab, window
-1280x800 (the default) unless noted, empty config (scrollback 10000). kB from
+1280x800 (the default) unless noted, empty config. **Scrollback: every number in this file was
+measured with the old default of 10,000 lines**, except the section "New default: 5000 lines" at
+the end (the default changed in PR #8 review; see there). kB from
 `/proc/PID/smaps_rollup`. "fresh" = t=8 s, before output. "after" = t=30 s, after ~25k lines
 (`seq 1 20000` + `cat src/*.cpp`). REAL = read from a file in this directory. DERIVED = computed
 from REAL numbers. Raw files: `raw/` (master dc3b544), `raw-diag/`, `raw-fixed/` (after fixes),
@@ -154,7 +156,8 @@ pressure.
   - The remaining Rss is mostly shared libraries and the fontconfig cache: about 31 MB of
     GTK/glib/Pango/Cairo/other libraries, and the 8 MB fontconfig mmap.
   - Private_Dirty is 10.7 MB fresh. It is mostly the heap (8 MB), plus one 4 MB Cairo surface.
-  - Growth after output is now 5.6 MB for 10,000 lines of history.
+  - Growth after output is now 5.6 MB for 10,000 lines of history (4.2 MB with the new 5000
+    default, last section).
 - **Amber GL here**: llvmpipe's own cost dominates (libLLVM, JIT shaders, and textures held in
   process memory). About 150 MB of Rss is fixed (DERIVED). This box cannot say what a GPU driver
   would cost.
@@ -163,9 +166,31 @@ pressure.
     burn textures are RGBA16F at half resolution, 2 MB each.
   - C++ path: `static_`, `warp_` and the full-res burn buffer are float, 16.4 MB each at
     1280x800 (DERIVED). `down_`, `bloomA_` and `bloomB_` are 4.1 MB each.
-  - Scrollback default of 10,000 lines. This is a setting; it was not changed.
+  - Scrollback default: 10,000 lines when these numbers were taken. It is now 5000 (editor's
+    order in the PR #8 review); see the last section.
 - **Not a lever**:
   - `malloc_trim`: heap-free is about 3 MB and releasable 35 kB.
   - `M_ARENA_MAX`: `LP_NUM_THREADS=1` made no difference.
   - Glyph cache: under 60 KB.
   - Pixbuf copies: none found.
+
+## New default: 5000 lines (PR #8 review, editor's order via Ted)
+
+The default scrollback is now 5000 lines (`kDefaultScrollbackLines`; was 10,000). A
+`scrollback-lines` value already in settings.ini, `--scrollback N`, and the Settings spin
+button work as before; nothing is migrated. Profiles carry no scrollback setting. Re-measured
+on the head (REAL, Private_Dirty kB fresh / after, one run each; `raw-sb5000/`,
+`summary-sb5000.txt`):
+
+| profile | final, scrollback 10,000 | head, scrollback 5000 | change (DERIVED) |
+|---|---|---|---|
+| amber, effects on, GL | 89,356 / 93,656 | 89,448 / 91,948 | 0 / -1.7 MB |
+| amber, effects on, C++ path | 70,532 / 75,940 | 70,544 / 74,084 | 0 / -1.9 MB |
+| amber C++ path + bezel | 91,012 / 96,984 and 91,008 / 97,028 ** | 91,008 / 94,496 | 0 / -2.5 MB |
+| plain | 10,664 / 16,316 | 10,668 / 14,868 | 0 / -1.4 MB |
+
+`**` Re-run on the head with `--scrollback 10000` (2 runs); the raw-fix34 run was 91,004 / 96,384.
+Against master dc3b544 (which has the 10,000 default), the head with its new default is
+-3.9 / -12.0 MB (GL), -12.0 / -20.0 MB (C++ path), -26.2 / -35.9 MB (C++ + bezel, master
+median), 0 / -7.7 MB (plain), all DERIVED. Fresh numbers do not move because there is no history
+yet.
