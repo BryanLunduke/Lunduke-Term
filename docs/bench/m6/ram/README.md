@@ -12,21 +12,22 @@ shaders in the process, and maps libLLVM. All numbers REAL unless marked DERIVED
 - `run-all.sh`: the matrix (amber GL x3, plain x3, amber C++ path, scrollback 0, amber --no-effects).
 - `gtk_baseline.cpp`: an empty gtkmm window (DrawingArea, or a GtkGLArea drawing one frame).
 - `raw/`: `*-rollup.txt`, `*-groups.txt`, `*-stdout.txt` (`--stats-every 5` lines: malloc stats,
-  scrollback, glyph cache, our GL texture bytes, Cairo surfaces); full smaps in `raw-smaps-*.tar.xz`.
+  scrollback, glyph cache, our GL texture bytes, Cairo surfaces). The full `/proc/PID/smaps`
+  files are not in the repo: the `raw-smaps-*.tar.xz` archives (391,252 bytes) were removed in
+  the PR #8 review and remain only in the branch history before that commit. The per-mapping
+  `*-groups.txt` made from them are kept.
 - cool-retro-term 1.2.0+ds2-4 (Debian 13) and its Qt5/QML deps were unpacked with `dpkg-deb -x`
   into `/workspace/lterm-tools/crt/root` (no system install), run with LD_LIBRARY_PATH,
   QT_PLUGIN_PATH, QML2_IMPORT_PATH and an empty config; default profile, window 1024x768.
 - `run-diag.sh`: one run each to attribute the GL path: window size (640x400, 1024x768),
   `LP_NUM_THREADS=1`, `GALLIUM_DRIVER=softpipe`, `--effects-quality static`, plain at 1024x768,
-  and the GtkGLArea baseline at 1280x800. Outputs in `raw-diag/`, smaps in `raw-smaps-diag.tar.xz`.
+  and the GtkGLArea baseline at 1280x800. Outputs in `raw-diag/`.
 - `raw-fixed/`: the same matrix after fixes 1+2 (dabebdf), plus amber GL 1024x768 x2 (the second
   run's "after" snapshot is missing: the run was interrupted) and plain 1024x768. `summary-fixed.txt`.
   Its `plain-sb0 after` Rss/Pss are low because the kernel reclaimed clean file pages while the
   fuzzer ran (Private_Dirty is unaffected).
 - `raw-fix34/`: before (094697e build) / after (5f95c13) for the C++ path with and without the
-  bezel, and the final amber GL and plain runs. `summary-fix34.txt`. The tarred smaps of
-  `before-amber-cpu-r1` come from an earlier, interrupted attempt of the same run (read-only files
-  could not be overwritten). Its rollup and groups files are from the run in the summary.
+  bezel, and the final amber GL and plain runs. `summary-fix34.txt`.
 - `raw-bezel-master/`: master dc3b544, C++ path + bezel, 3 runs (`summary-bezel-master.txt`); the
   bezel row of the before/after table uses their median.
 - `combining/`: redraw timing of scrolled-back 200-column lines full of combining marks (master,
