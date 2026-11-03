@@ -35,6 +35,6 @@ review; `raw-sb5000/` is the one set run with the new 5000 default, see `summary
   bezel, plain), and the head with `--scrollback 10000` + bezel x2. `summary-sb5000.txt`.
 - `combining/`: redraw timing of scrolled-back 200-column lines full of combining marks (master,
   linear lookup, binary search) for the `unpackCell` fix; `result.txt`.
-- `exact/`: C++ effects bit-exactness check for fixes 3+4. `fuzz/`: the fuzz run on fix 2.
+- `exact/`: C++ effects bit-exactness check for fixes 3+4. `fuzz/`: the fuzz run on fix 2, the 120 s runs on the PR #8 follow-up head, and a pre-existing libvterm REP finding (`finding-libvterm-rep.txt`).
   `tests/`: release and ASan/UBSan runs on the final source.
 - Findings, fixes and the before/after table: [`FINDINGS.md`](FINDINGS.md).
