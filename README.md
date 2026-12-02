@@ -63,7 +63,7 @@ from a built-in, edit every option, rename, delete); the amber entry is no longe
 | Profiles and palettes | `src/profiles.*` |
 | Window: tabs, search bar, settings dialog | `src/terminal_window.*` |
 | Scrollback search (wrap-joined, case-folded) | `src/search.*` |
-| Desktop file, XFCE helper, metainfo, icon; Debian package 1.1.0-1 | `data/`, `debian/`, `packaging/build-deb.sh`, `docs/PACKAGING.md` |
+| Desktop file, XFCE helper, metainfo, icon; Debian package 1.1.0-2 | `data/`, `debian/`, `packaging/build-deb.sh`, `docs/PACKAGING.md` |
 | Font choice and fallback (fontconfig) | `src/font_resolve.*` |
 | Benchmarks | `tools/m1_bench.cpp`, `tools/bench-m1.sh`, `tools/m0_bench.cpp` |
 | Fuzzing (libFuzzer harness, seeds) | `tools/fuzz/`, `docs/FUZZING.md` |
