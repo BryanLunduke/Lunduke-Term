@@ -1,3 +1,33 @@
+lunduke-terminal (1.1.0-2) unstable; urgency=medium
+
+  * Switch the VT engine from libvterm 0.3.3 to libghostty-vt 1.0.1
+    (PR #16), linked statically. Scrollback, reflow, and key and mouse
+    encoding come from libghostty. Draw strikethrough, overline, faint,
+    and the extra underline styles.
+  * Open retro profiles in a 4:3 window (plain and modern stay a tight
+    80x24) and keep the bell quiet unless the visual bell is turned on.
+  * Keep loading settings.ini after a bad line. Accept --profile=ID and
+    --name=value. A missing option argument and an unknown settings key
+    are reported.
+  * Report kitty keyboard modifiers, Shift, and key releases. Keep Shift
+    when the input method commits the character, and send legacy control
+    bytes for Ctrl chords when kitty mode is off.
+  * Stream a large paste as the pty drains so it is not truncated, and
+    ask before pasting multiple lines or a sudo command.
+  * Compress idle scrollback, recompress it after search, and return
+    freed pages on idle. Read only dirty viewport rows, in bulk, and
+    cache glyphs already scaled to the stretched cell.
+  * Recompute CRT bloom and the static pass only where the frame
+    changed, and skip faded burn-in samples.
+  * Honor OSC 4/10/11/12 colour changes and answer colour queries.
+    Repaint when a profile colour changes.
+  * Add an optional scrollbar (on for plain and modern, off for CRT
+    profiles) and open URLs and OSC 8 hyperlinks on Ctrl+click.
+  * Disconnect scrollback compression when a tab closes, and adjust the
+    search index when old scrollback is trimmed (PR #17, PR #18).
+
+ -- Lunduke Journal <bryan@lunduke.com>  Wed, 02 Dec 2026 16:39:46 +0000
+
 lunduke-terminal (1.1.0-1) unstable; urgency=medium
 
   * First release of Lunduke Terminal for LCOS 1.1.0.
