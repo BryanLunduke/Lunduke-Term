@@ -306,6 +306,7 @@ private:
     bool effectsFreed_ = false;
     void freeHiddenEffects();
     long long pendingSbLimit_ = -1;  // review item 10
+    double expLastCutMs_ = -1e9;
     void applyScrollbackLimit(size_t lines);
     bool blinkExpired_ = false;  // blinked for the timeout without activity: solid until then
     double blinkSinceMs_ = 0;    // last key, output or focus-in

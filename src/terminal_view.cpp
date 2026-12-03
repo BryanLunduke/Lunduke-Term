@@ -15,6 +15,9 @@
 #include <unistd.h>
 #include <csignal>
 
+#include <cstdlib>
+static long long expSliceUs() { static long long v = getenv("LTERM_EXP_SLICE_US") ? atoll(getenv("LTERM_EXP_SLICE_US")) : 10000; return v; }
+static int expFloodFps() { static int v = getenv("LTERM_EXP_FLOOD_FPS") ? atoi(getenv("LTERM_EXP_FLOOD_FPS")) : 0; return v; }
 namespace lterm {
 
 static double processCpuMs() {
@@ -787,7 +790,8 @@ void TerminalView::requestFrame() {
         return;
     }
     // Effects re-run bloom/burn-in/static passes for every content frame: cap those at 30 fps.
-    const int fps = std::max(1, mode_ == Mode::Plain ? opts_.maxFps : std::min(opts_.maxFps, 30));
+    int fps = std::max(1, mode_ == Mode::Plain ? opts_.maxFps : std::min(opts_.maxFps, 30));
+    if (expFloodFps() > 0 && nowMs() - expLastCutMs_ < 100) fps = std::min(fps, expFloodFps());
     const double delay = std::max(0.0, lastFrameMs_ + 1000.0 / fps - nowMs());
     frameTimer_ = Glib::signal_timeout().connect(
         [this] {
@@ -1062,7 +1066,8 @@ bool TerminalView::onPtyIo(Glib::IOCondition) {
 
 bool TerminalView::readSlice(bool* more) {
     const long top0 = session_->topLine();
-    const bool alive = session_->readAvailable(kPtySliceUs, more);
+    const bool alive = session_->readAvailable(expSliceUs(), more);
+    if (more && *more) expLastCutMs_ = nowMs();
     const long pushed = session_->topLine() - top0;
     const bool damaged = session_->takeDamage();
     if (pushed != 0 && scrollOffset_ > 0)  // keep a scrolled-back view still while output arrives
