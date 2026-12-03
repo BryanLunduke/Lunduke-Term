@@ -26,6 +26,8 @@ Package: lunduke-terminal
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
+         libegl1,
+         libgl1,
          fonts-dejavu-core | fonts-dejavu-mono
 Recommends: fonts-terminus | fonts-terminus-otb,
             fonts-pc,

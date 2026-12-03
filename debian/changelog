@@ -1,3 +1,10 @@
+lunduke-terminal (0.0.1~test2) UNRELEASED; urgency=medium
+
+  * Local hardware-test package from master 2817b99.
+  * Use release build and declare epoxy-loaded GL/EGL runtime dependencies.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Fri, 06 Nov 2026 20:51:28 -0500
+
 lunduke-terminal (0.0.1) UNRELEASED; urgency=medium
 
   * Packaging prep (M2): not built, not uploaded.
