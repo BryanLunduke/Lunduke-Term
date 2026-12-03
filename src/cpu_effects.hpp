@@ -52,6 +52,10 @@ private:
         su = geom_.ix + lu * (1.0f - 2.0f * geom_.ix);
         sv = geom_.iy + lv * (1.0f - 2.0f * geom_.iy);
     }
+    // One row of warpAt() (same operations, same order), written as plain loops over locals so
+    // the compiler can vectorise them. su/sv always; dist/inScreen only when non-null.
+    void warpRow(int y, float* __restrict su, float* __restrict sv, float* __restrict dist,
+                 float* __restrict inScreen) const;
     std::vector<float> weights_;
     // Bezel (p_.frame): the composited premultiplied layer (static base + content reflection),
     // the pixels that carry a reflection, and per row the x spans where the layer is not empty.
