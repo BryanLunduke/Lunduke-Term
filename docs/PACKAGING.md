@@ -1,8 +1,8 @@
 # Lunduke Terminal — packaging notes
 
-Version **1.1.0** (Debian package **1.1.0-2**) is the default terminal
+Version **1.1.0** (Debian package **1.1.0-3**) is the default terminal
 on LCOS 1.1.0, in place of Cool Retro Term. `packaging/build-deb.sh` builds the binary `.deb`
-(`VERSION=1.1.0` in that script; the changelog revision is `-2`). Nothing here is uploaded,
+(`VERSION=1.1.0` in that script; the changelog revision is `-3`). Nothing here is uploaded,
 and this repository does not change lcos-live, apt or the ISO.
 
 ## What `meson install` puts where
@@ -16,10 +16,19 @@ and this repository does not change lcos-live, apt or the ISO.
 | `/usr/share/xfce4/helpers/lunduke-terminal.desktop` | `data/xfce4/helpers/` (XFCE preferred terminal) |
 | `/usr/share/man/man1/lunduke-terminal.1` | `data/lunduke-terminal.1.in` (the `.deb` ships it gzipped) |
 | `/usr/share/metainfo/org.lunduke.LundukeTerminal.metainfo.xml` | `data/` (AppStream, CC0-1.0) |
-| `/usr/share/icons/hicolor/scalable/apps/org.lunduke.LundukeTerminal.svg` | `data/icons/` (original M3 icon, CC0-1.0) |
+| `/usr/share/icons/hicolor/scalable/apps/org.lunduke.LundukeTerminal.svg` | `data/icons/hicolor/` (CRT Monitor icon, full art, CC0-1.0) |
+| `/usr/share/icons/hicolor/{16x16,24x24,32x32,48x48,64x64,128x128,256x256}/apps/org.lunduke.LundukeTerminal.png` | `data/icons/hicolor/` (same icon, per-size PNGs) |
 | `/usr/share/doc/lunduke-terminal/{README.md,FONTS.md,PACKAGING.md}` | repo |
 
 The benches (`lterm-m0-bench`, `lterm-m1-bench`) and tests are not installed.
+The hinted SVG sources in `data/icons/src/` are not installed either; they are what the
+PNGs were rendered from. The scalable file and `data/icons/src/org.lunduke.LundukeTerminal.svg`
+are the same bytes.
+
+The icon is the CRT Monitor drawing by The Lunduke Journal (CC0-1.0). The word TERMINAL is
+outlined from Overpass (OFL-1.1); the font files are not shipped. The scalable SVG's root
+`<svg` element has to start at byte 256 or earlier. shared-mime-info will not call a later
+root element `image/svg+xml`, gdk-pixbuf will not load the file, and XFCE shows no icon.
 
 - The application id is `org.lunduke.LundukeTerminal`. It is the `Gtk::Application` id, the
   `.desktop` file name, the AppStream `<id>` and the icon name.
@@ -39,7 +48,7 @@ Wiring for the lcos-live image (this package does not edit that repository):
 | Piece | Name |
 |---|---|
 | Binary | `/usr/bin/lunduke-terminal` |
-| Package | `lunduke-terminal` `1.1.0-2`, `Provides: x-terminal-emulator` |
+| Package | `lunduke-terminal` `1.1.0-3`, `Provides: x-terminal-emulator` |
 | Alternative | `x-terminal-emulator` → `/usr/bin/lunduke-terminal`, priority **40** |
 | Man-page slave | link `/usr/share/man/man1/x-terminal-emulator.1.gz`, slave name `x-terminal-emulator.1.gz`, path `/usr/share/man/man1/lunduke-terminal.1.gz` |
 | Menu / panel launcher | `/usr/share/applications/org.lunduke.LundukeTerminal.desktop` |
@@ -137,17 +146,14 @@ the same way and is only a build tool. Put the tarballs in `third_party/cache/` 
 
 ## Build
 
-`packaging/build-deb.sh` checks that `VERSION`, `meson.build`, `debian/changelog` (`VERSION-2`)
+`packaging/build-deb.sh` checks that `VERSION`, `meson.build`, `debian/changelog` (`VERSION-3`)
 and the AppStream `<release>` agree, then runs `dpkg-buildpackage -us -uc -b`. The `.deb`
 lands in the parent directory. The source format stays `3.0 (native)`; a native *source*
 build rejects a Debian revision, so the script builds the binary package only. The package
-version is still `1.1.0-2`.
+version is still `1.1.0-3`.
 
 ## Not done (on purpose)
 
 - No upload, no apt repository and no ISO / lcos-live change.
 - `debian/source/format` is still `3.0 (native)`. A quilt package with an orig tarball can
   wait until the archive layout wants one.
-- The icon (M3) is an original drawing: a CRT with an amber `>_` prompt, hand-written SVG paths,
-  CC0-1.0, no third-party artwork. Only the scalable SVG is installed; PNG previews at
-  16/32/48/128/256 were rendered for review outside the repo and are not shipped.
