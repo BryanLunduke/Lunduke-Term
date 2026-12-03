@@ -1,3 +1,13 @@
+lunduke-terminal (1.1.0-3) unstable; urgency=medium
+
+  * Install the CRT Monitor icon (scalable SVG plus hicolor PNGs at
+    16, 24, 32, 48, 64, 128 and 256). The amber SVG was valid, but its
+    root element started at byte 271. shared-mime-info only matches
+    "<svg" inside a 256-byte window, so gdk-pixbuf called the file
+    application/xml and XFCE drew no icon.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Thu, 03 Dec 2026 03:37:43 +0000
+
 lunduke-terminal (1.1.0-2) unstable; urgency=medium
 
   * Switch the VT engine from libvterm 0.3.3 to libghostty-vt 1.0.1

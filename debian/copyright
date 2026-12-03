@@ -7,11 +7,21 @@ Copyright: 2026 The Lunduke Journal
 License: GPL-3+
 
 Files: data/org.lunduke.LundukeTerminal.metainfo.xml
-       data/icons/*
 Copyright: 2026 The Lunduke Journal
 License: CC0-1.0
  On Debian systems, the complete text of the CC0 1.0 Universal licence can be
  found in "/usr/share/common-licenses/CC0-1.0".
+
+Files: data/icons/hicolor/*/apps/*
+       data/icons/src/*
+Copyright: 2026 The Lunduke Journal
+License: CC0-1.0
+ On Debian systems, the complete text of the CC0 1.0 Universal licence can be
+ found in "/usr/share/common-licenses/CC0-1.0".
+Comment: The CRT Monitor icon is an original drawing by The Lunduke Journal.
+ The word TERMINAL is outlined from Overpass and the font files are not
+ shipped, only those letterforms. Overpass is licensed under the SIL Open
+ Font License, Version 1.1 (OFL-1.1).
 
 Files: third_party/ghostty-vt.pins
        tools/build-libghostty-vt.sh

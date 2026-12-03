@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+<linearGradient id="case" x1="0" y1="0" x2="0.25" y2="1"><stop offset="0" stop-color="#F0EAD8"/><stop offset="0.55" stop-color="#D9D0B7"/><stop offset="1" stop-color="#B9AF92"/></linearGradient>
+<linearGradient id="recess" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8F866F"/><stop offset="1" stop-color="#CFC6AB"/></linearGradient>
+<radialGradient id="glass" cx="0.5" cy="0.45" r="0.7"><stop offset="0" stop-color="#103A22"/><stop offset="0.65" stop-color="#07200F"/><stop offset="1" stop-color="#020A05"/></radialGradient>
+<linearGradient id="foot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D9D0B7"/><stop offset="1" stop-color="#A89E83"/></linearGradient>
+<linearGradient id="shine" x1="0" y1="0" x2="0.5" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<clipPath id="ring"><rect x="0" y="0" width="706" height="221.62"/><rect x="0" y="460.88" width="706" height="221.12"/></clipPath>
+<clipPath id="screen"><rect x="48" y="40" width="160" height="118" rx="24"/></clipPath>
+</defs>
+<ellipse cx="128" cy="239" rx="78" ry="7" fill="#000" fill-opacity="0.20"/>
+<path d="M98 190H158L166 210H90Z" fill="url(#foot)" stroke="#8F866F" stroke-width="1.5" stroke-linejoin="round"/>
+<rect x="62" y="208" width="132" height="22" rx="9" fill="url(#foot)" stroke="#8F866F" stroke-width="1.5"/>
+<rect x="20" y="12" width="216" height="184" rx="30" fill="url(#case)" stroke="#8F866F" stroke-width="2"/>
+<rect x="23" y="15" width="210" height="178" rx="27" fill="none" stroke="#fff" stroke-opacity="0.6" stroke-width="1.5"/>
+<rect x="34" y="26" width="188" height="142" rx="24" fill="url(#recess)"/>
+<rect x="34" y="26" width="188" height="142" rx="24" fill="none" stroke="#6E664F" stroke-width="1.5"/>
+<rect x="48" y="40" width="160" height="118" rx="24" fill="url(#glass)"/>
+<g clip-path="url(#screen)">
+<path d="M70 70L110 98L70 126" fill="none" stroke="#52F58A" stroke-opacity="0.1" stroke-width="22" stroke-linecap="square" stroke-linejoin="miter"/>
+<path d="M70 70L110 98L70 126" fill="none" stroke="#52F58A" stroke-opacity="0.16" stroke-width="19.5" stroke-linecap="square" stroke-linejoin="miter"/>
+<path d="M70 70L110 98L70 126" fill="none" stroke="#52F58A" stroke-opacity="0.28" stroke-width="17.2" stroke-linecap="square" stroke-linejoin="miter"/>
+<path d="M70 70L110 98L70 126" fill="none" stroke="#52F58A" stroke-width="15" stroke-linecap="square" stroke-linejoin="miter"/>
+<path d="M70 70L110 98L70 126" fill="none" stroke="#E2FFEA" stroke-width="5.25" stroke-linecap="square" stroke-linejoin="miter"/>
+<rect x="117" y="61" width="46" height="72" rx="5" fill="#52F58A" fill-opacity="0.1"/>
+<rect x="119" y="63" width="42" height="68" rx="3" fill="#52F58A" fill-opacity="0.17"/>
+<rect x="120.6" y="64.6" width="38.8" height="64.8" rx="1.4" fill="#52F58A" fill-opacity="0.28"/>
+<rect x="122" y="66" width="36" height="62" fill="#52F58A"/>
+<rect x="129.2" y="73.44" width="21.6" height="47.12" fill="#E2FFEA"/>
+
+</g>
+<path d="M58 62Q58 50 72 48H120Q86 56 74 100Q66 104 58 96Z" fill="url(#shine)" clip-path="url(#screen)"/>
+<rect x="48" y="40" width="160" height="118" rx="24" fill="none" stroke="#000" stroke-opacity="0.55" stroke-width="3"/>
+<circle cx="203" cy="183" r="5.5" fill="#1C8A47" stroke="#6E664F" stroke-width="2"/><circle cx="203" cy="183" r="3" fill="#52F58A"/>
+</svg>

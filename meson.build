@@ -78,8 +78,15 @@ lterm_exe = executable('lunduke-terminal',
 app_id = 'org.lunduke.LundukeTerminal'
 install_data('data/' + app_id + '.desktop', install_dir : get_option('datadir') / 'applications')
 install_data('data/' + app_id + '.metainfo.xml', install_dir : get_option('datadir') / 'metainfo')
+# Full-art SVG. Per-size PNGs too: the drawing is muddy below 48px, and a
+# scalable file whose "<svg" starts past byte 256 is not loaded by gdk-pixbuf
+# (tests/icon_svg_test.sh).
 install_data('data/icons/hicolor/scalable/apps/' + app_id + '.svg',
   install_dir : get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps')
+foreach icon_size : ['16x16', '24x24', '32x32', '48x48', '64x64', '128x128', '256x256']
+  install_data('data/icons/hicolor' / icon_size / 'apps' / app_id + '.png',
+    install_dir : get_option('datadir') / 'icons' / 'hicolor' / icon_size / 'apps')
+endforeach
 # XFCE preferred applications looks this name up (helpers.rc: TerminalEmulator=lunduke-terminal).
 xfce_helper = 'data/xfce4/helpers/lunduke-terminal.desktop'
 install_data(xfce_helper, install_dir : get_option('datadir') / 'xfce4' / 'helpers')
@@ -98,6 +105,9 @@ endif
 # helpers XFCE itself ships), so this checks the keys exo looks up instead.
 test('xfce-helper', find_program('sh'), args : [files('tests/xfce_helper_test.sh'),
   meson.current_source_dir() / xfce_helper])
+# gdk-pixbuf refuses an SVG whose root element starts past byte 256.
+test('icon-svg', find_program('sh'), args : [files('tests/icon_svg_test.sh'),
+  meson.current_source_dir() / 'data/icons/hicolor/scalable/apps' / app_id + '.svg'])
 appstreamcli = find_program('appstreamcli', required : false)
 if appstreamcli.found()
   test('metainfo', appstreamcli, args : ['validate', '--no-net', '--explain',

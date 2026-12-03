@@ -31,6 +31,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0-3" date="2026-12-03">
+      <description>
+        <p>The application icon is now the CRT Monitor drawing, with sharp sizes from 16 to 256. The previous SVG was not recognized by the icon loader, so the menu and the window had no icon.</p>
+      </description>
+    </release>
     <release version="1.1.0-2" date="2026-12-02">
       <description>
         <p>The VT engine is now libghostty-vt 1.0.1, replacing libvterm. Retro profiles open in a 4:3 window, large pastes stream instead of being cut off, and a multi-line or sudo paste asks first. OSC colour changes, an optional scrollbar, and Ctrl+click links are included.</p>
