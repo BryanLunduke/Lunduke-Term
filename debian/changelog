@@ -1,3 +1,15 @@
+lunduke-terminal (0.0.1~test1) UNRELEASED; urgency=medium
+
+  * Test build for hardware testing (master dc3b544), not a release.
+  * debian/control: describe the amber default and the M5 profiles;
+    Suggests the M5 retro fonts (atarismall, atarist, amiga, sixtyfour).
+  * debian/control: Depends libegl1, libgl1 (libepoxy dlopens them);
+    Recommends libgl1-mesa-dri.
+  * debian/rules: release build type (--buildtype; the old -Dbuildtype=plain
+    clashed with debhelper's own --buildtype and failed to configure).
+
+ -- Lunduke Journal <bryan@lunduke.com>  Mon, 02 Nov 2026 20:20:00 -0500
+
 lunduke-terminal (0.0.1) UNRELEASED; urgency=medium
 
   * Packaging prep (M2): not built, not uploaded.

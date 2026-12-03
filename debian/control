@@ -25,15 +25,29 @@ Package: lunduke-terminal
 Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends},
+         libegl1,
+         libgl1,
          fonts-dejavu-core | fonts-dejavu-mono
-Recommends: fonts-terminus | fonts-terminus-otb,
+Recommends: libgl1-mesa-dri,
+            fonts-terminus | fonts-terminus-otb,
             fonts-pc,
             fonts-3270
 Suggests: fonts-hermit,
-          fonts-proggy
+          fonts-proggy,
+          fonts-atarismall,
+          fonts-atarist,
+          fonts-amiga,
+          fonts-sixtyfour
 Provides: x-terminal-emulator
 Description: retro CRT-style terminal emulator
- Lunduke Terminal is a GTK 3 terminal emulator with the look of an old CRT
- monitor: phosphor glow, scanlines, burn-in, curvature, RGB shift and an
- optional monitor bezel. The effects run on OpenGL 3.3 with a C++ fallback.
- The default profile is a plain terminal without effects.
+ Lunduke Terminal is a GTK 3 terminal emulator (gtkmm, libvterm) with the
+ look of an old CRT monitor: phosphor glow, scanlines, burn-in, curvature,
+ RGB shift and an optional monitor bezel. The effects run on OpenGL 3.3 with
+ a C++ fallback and drop to a static look on slow software rendering.
+ .
+ The default profile is an amber CRT. Other profiles include green phosphor,
+ IBM DOS and 3278 looks, several retro pixel-font looks and a plain profile
+ without effects. Tabs, scrollback search and a settings dialog are included.
+ .
+ Every profile falls back to DejaVu Sans Mono when its retro font is not
+ installed; the recommended and suggested font packages provide the looks.
