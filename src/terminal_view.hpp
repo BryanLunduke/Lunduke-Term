@@ -145,6 +145,7 @@ public:
     void setFont(const std::string& family, int px);  // "" / 0: the profile's
     void setEffectsQuality(EffectsQuality q);
     void setScrollbackLines(long long lines);
+    void commitScrollbackLimit() {}  // REPRO STUB ONLY (unfixed code has no commit step)
     long long pendingScrollbackLimit() const { return pendingSbLimit_; }  // -1: none
     void setFrame(int frame);  // -1 profile default, 0 off, 1 on (only profiles with a bezel option)
     pid_t childPid() const { return session_->childPid(); }

@@ -254,6 +254,43 @@ static void testHiddenTab() {
     std::printf("hidden tab: %ld frame requests skipped in 1 s, 0 painted\n", busy->stats().framesHidden - h0);
 }
 
+// ---- PR #6 review N4: a second close request keeps the open question ----
+static void testConfirmKeepsFirst() {
+    ViewOptions o;
+    o.profile = "plain";
+    o.command = {"/bin/sh", "-i"};
+    TerminalWindow w(o);
+    w.settingsFile = "/dev/null";
+    w.set_default_size(480, 320);
+    w.show();
+    TerminalView* a = w.newTab(true);
+    TerminalView* b = w.newTab(true);
+    CHECK(a && b);
+    if (!a || !b) return;
+    pump(500);
+    a->session().sendBytes("sleep 30\n", 9);
+    b->session().sendBytes("cat\n", 4);
+    CHECK(waitFor([&] { return a->foregroundJob() == "sleep" && b->foregroundJob() == "cat"; },
+                  ltermWaitMs(3000, 10000)));
+    w.requestCloseTab(a);  // "Close this tab? "sleep" is still running."
+    pump(100);
+    Gtk::MessageDialog* first = w.confirmDialog();
+    CHECK(first != nullptr && first->get_visible());
+    if (!first) return;
+    const std::string q1 = first->property_text().get_value();
+    w.requestCloseTab(b);  // a second request while the first is open
+    pump(100);
+    Gtk::MessageDialog* now = w.confirmDialog();
+    const std::string q2 = now ? now->property_text().get_value() : "";
+    CHECK(now == first && q2 == q1 && q2.find("sleep") != std::string::npos);
+    if (now) now->response(Gtk::RESPONSE_ACCEPT);  // answers the first question
+    pump(200);
+    CHECK(w.tabCount() == 1 && w.view(0) == b);  // the sleep tab closed, the cat tab kept
+    CHECK(w.confirmDialog() == nullptr);
+    std::printf("confirm: second request kept \"%s\"; accept closed %s tab\n", q2.c_str(),
+                (w.tabCount() == 1 && w.view(0) == b) ? "the first (sleep)" : "the WRONG");
+}
+
 // ---- item 9: confirm closing a running job ----
 static void testConfirmClose() {
     ViewOptions o;
@@ -327,12 +364,60 @@ static void testScrollbackLazyTrim() {
     v.setScrollbackLines(50);
     pump(200);
     CHECK(v.session().scrollbackSize() == full);
-    v.session().sendBytes("\n", 1);  // new output: now it is trimmed
-    CHECK(waitFor([&] { return v.session().scrollbackSize() <= 50; }, ltermWaitMs(2000, 8000)));
+    v.session().sendBytes("\n", 1);  // new output: PR #6 review N2: still not trimmed
+    CHECK(waitFor([&] { return screenText(v.shownGrid()).find("more") != std::string::npos; }, ltermWaitMs(2000, 8000)));
+    pump(200);
+    CHECK(v.session().scrollbackSize() >= full && v.pendingScrollbackLimit() == 50);
+    v.commitScrollbackLimit();  // what closing Settings does
+    CHECK(v.session().scrollbackSize() <= 50);
     CHECK(v.pendingScrollbackLimit() == -1 && v.session().scrollbackLimit() == 50);
     v.setScrollbackLines(20000);  // raising is immediate
     CHECK(v.session().scrollbackLimit() == 20000);
-    std::printf("scrollback: %zu lines kept until new output, then %zu\n", full, v.session().scrollbackSize());
+    std::printf("scrollback: %zu lines kept through new output, %zu after commit\n", full, v.session().scrollbackSize());
+}
+
+// ---- PR #6 review N2: a live spin change in Settings never trims a tab that has output ----
+// Ted's repro: history 2981 -> limit 50 for 0.6 s -> limit back up -> 50 lines left, because
+// the pending trim fired on the next output. Now a lower limit is applied only when the
+// Settings dialog is closed (its Close button, Esc or the window's close).
+static void testScrollbackSettingsSlip() {
+    ViewOptions o;
+    o.profile = "plain";
+    o.scrollbackLines = 5000;
+    o.command = {"/bin/sh", "-c", "i=0; while :; do echo line $i; i=$((i+1)); sleep 0.005; done"};
+    TerminalWindow w(o);
+    w.settingsFile = "/dev/null";
+    w.set_default_size(640, 400);
+    w.show();
+    TerminalView* v = w.newTab(true);
+    CHECK(v != nullptr);
+    if (!v) return;
+    CHECK(waitFor([&] { return v->session().scrollbackSize() >= 1000; }, ltermWaitMs(15000, 40000)));
+    w.showSettings();
+    pump(100);
+    SettingsDialog* d = w.settingsDialog();
+    CHECK(d != nullptr);
+    if (!d) return;
+    const size_t before = v->session().scrollbackSize();
+    d->scrollback.set_value(50);  // a slip (or "100" typed for "10000") ...
+    pump(600);                    // ... while the tab keeps printing ...
+    const size_t during = v->session().scrollbackSize();
+    d->scrollback.set_value(5000);  // ... and back
+    pump(200);
+    const size_t after = v->session().scrollbackSize();
+    std::printf("scrollback slip with output: %zu lines before, %zu during the 0.6 s at 50, %zu after\n", before,
+                during, after);
+    CHECK(during >= before && after >= before);
+    CHECK(v->session().scrollbackLimit() == 5000 && v->pendingScrollbackLimit() == -1);
+    // Lowering and then closing the dialog confirms it: trimmed at once.
+    d->scrollback.set_value(50);
+    pump(300);
+    CHECK(v->session().scrollbackSize() > 50);
+    d->response(Gtk::RESPONSE_CLOSE);
+    pump(100);
+    CHECK(v->session().scrollbackLimit() == 50 && v->session().scrollbackSize() <= 50);
+    CHECK(v->pendingScrollbackLimit() == -1);
+    std::printf("scrollback: lowered to 50 on dialog close: %zu lines\n", v->session().scrollbackSize());
 }
 
 // ---- item 4: lower maximum, size note in Settings ----
@@ -399,6 +484,33 @@ static void testInputMethod() {
     CHECK(v.imCommits() == 3);
     if (!ok) std::fprintf(stderr, "screen: %s\n", screenText(v.shownGrid()).substr(0, 240).c_str());
     std::printf("input method: dead_acute e, Compose o c, x -> c3 a9 c2 a9 78 (%ld commits)\n", v.imCommits());
+}
+
+// ---- PR #6 review N3: a pending dead key does not survive a Ctrl chord ----
+static void testDeadKeyChord() {
+    ViewOptions o;
+    o.profile = "plain";
+    o.command = {"/bin/sh", "-c", "stty raw -echo; dd bs=1 count=3 2>/dev/null | od -An -tx1; exec sleep 30"};
+    Win w(o);
+    TerminalView& v = *w.view;
+    CHECK(v.start());
+    w.view->grabTerminalFocus();
+    pump(400);
+    auto key = [&](guint kv, guint state) {
+        GdkEventKey e = keyEv(kv, state);
+        e.window = w.win.get_window()->gobj();
+        v.testKey(&e);
+    };
+    key(GDK_KEY_dead_acute, 0);         // pending dead key
+    key(GDK_KEY_c, GDK_CONTROL_MASK);   // Ctrl+C: 03, and the dead key is dropped
+    key(GDK_KEY_q, 0);                  // plain q: 71 (not "´q" = c2 b4 71)
+    key(GDK_KEY_x, 0);                  // 78
+    const bool ok = waitFor([&] { return screenText(v.shownGrid()).find(" 03 ") != std::string::npos; },
+                            ltermWaitMs(3000, 10000));
+    const std::string scr = screenText(v.shownGrid());
+    CHECK(ok && scr.find("03 71 78") != std::string::npos);
+    std::printf("dead key + Ctrl chord: dead_acute, Ctrl+C, q, x -> %s\n",
+                scr.find("03 71 78") != std::string::npos ? "03 71 78" : scr.substr(0, 80).c_str());
 }
 
 // ---- item 3: hidden tabs free their effects buffers ----
@@ -502,9 +614,12 @@ int main(int argc, char** argv) {
     testBlinkTimeout();
     testHiddenTab();
     testConfirmClose();
+    testConfirmKeepsFirst();
     testScrollbackLazyTrim();
+    testScrollbackSettingsSlip();
     testScrollbackMax();
     testInputMethod();
+    testDeadKeyChord();
     testHiddenFrees("gl");
     testHiddenFrees("cpu");
     testSelectionCompare();

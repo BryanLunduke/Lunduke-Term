@@ -667,6 +667,7 @@ static void testGovernor(const char* renderer) {
     // a quality switch only swaps the pipeline's parameters (M4 rebuilt all 7 programs each time).
     const long programs0 = GlPipeline::programsCompiled();
     // A renderer that needs 400 ms per frame: over budget even at 1 fps -> static.
+    std::fprintf(stderr, "COSTSET wall=%.0f top=%ld\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), w.view->session().topLine());
     w.view->setRenderCostForTest(400);
     CHECK(waitFor([&] { return w.view->qualityDemoted(); }, ltermWaitMs(8000, 20000)));
     CHECK(w.view->effectsQuality() == EffectsQuality::Static);

@@ -888,12 +888,14 @@ void TerminalView::onAfterPaint() {
     frameCpu0_ = -1;
     painted_ = false;
     if (governed()) gov_.addFrame(cost + testRenderCostMs_);
+    if (getenv("LTERM_GOV_TRACE")) std::fprintf(stderr, "GOVPAINT t=%.0f cost=%.1f gov=%d\n", nowMs(), cost, (int)governed());
 }
 
 bool TerminalView::governTick() {
     if (!governed()) return false;
     double next = tickIntervalMs_;
     const EffectsGovernor::Action a = gov_.evaluate(nowMs(), next);
+    if (getenv("LTERM_GOV_TRACE")) std::fprintf(stderr, "GOVTRACE t=%.0f act=%d tick=%.0f next=%.0f load=%.2f frame=%.0f state=%d top=%ld\n", nowMs(), (int)a, tickIntervalMs_, next, gov_.lastLoad(), gov_.lastFrameMs(), (int)gov_.state(), session_->topLine());
     if (a == EffectsGovernor::Action::Demote) {
         if (opts_.effectsQuality != EffectsQuality::Auto) return false;  // explicit: stays at 1 fps
         // Even one frame per second costs more than the budget (e.g. llvmpipe in a VM without
