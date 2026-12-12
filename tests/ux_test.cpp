@@ -488,6 +488,7 @@ static void testRicherMenus() {
     o.command = {"/bin/sh", "-c", "echo LINE-ONE; echo LINE-TWO; exec cat"};
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
+    w.set_default_size(800, 500);  // unsized, the menubar's width gives a 21x1 grid
     w.show();
     TerminalView* v = w.start();
     CHECK(v && waitFor([&] { return screenText(v->shownGrid()).find("LINE-TWO") != std::string::npos; }, 5000));

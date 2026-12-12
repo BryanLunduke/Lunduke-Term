@@ -475,7 +475,7 @@ static void testScrollbackMax() {
     d->scrollback.set_value(1000);
     pump(50);
     const std::string small = d->scrollbackNote.get_text();
-    CHECK(small.find("MB per tab") != std::string::npos && small.find("Warning") == std::string::npos);
+    CHECK(small.find("MB per window") != std::string::npos && small.find("Warning") == std::string::npos);
     d->scrollback.set_value(100000);
     pump(50);
     const std::string big = d->scrollbackNote.get_text();
