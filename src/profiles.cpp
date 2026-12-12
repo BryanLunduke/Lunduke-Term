@@ -40,6 +40,16 @@ constexpr std::array<Color8, 16> kCga{{
     {0x55, 0x55, 0xff}, {0xff, 0x55, 0xff}, {0x55, 0xff, 0xff}, {0xff, 0xff, 0xff},
 }};
 
+// The 8-bit home computer's 16 colours (the widely used "Pepto" measurements) in ANSI order:
+// black, red, green, orange for yellow, blue, purple, cyan, light grey; dark grey, light red,
+// light green, yellow, light blue, a light purple, a light cyan, white.
+constexpr std::array<Color8, 16> kC64{{
+    {0x00, 0x00, 0x00}, {0x88, 0x39, 0x32}, {0x55, 0xa0, 0x49}, {0x8b, 0x54, 0x29},
+    {0x40, 0x31, 0x8d}, {0x8b, 0x3f, 0x96}, {0x67, 0xb6, 0xbd}, {0xb8, 0xb8, 0xb8},
+    {0x50, 0x50, 0x50}, {0xb8, 0x69, 0x62}, {0x94, 0xe0, 0x89}, {0xbf, 0xce, 0x72},
+    {0x78, 0x69, 0xc4}, {0xa8, 0x6f, 0xb3}, {0x9f, 0xdc, 0xe0}, {0xff, 0xff, 0xff},
+}};
+
 // Palettes of the M2 CRT-style profiles (each profile has its own; values are ours).
 // "Vintage": warm, slightly washed-out phosphor-era colours (only brightness survives the tint).
 constexpr std::array<Color8, 16> kVintage{{
@@ -363,6 +373,156 @@ std::vector<Profile> makeProfiles() {
         p.termRows = 25;  // a 40-column home-computer text mode
         v.push_back(p);
     }
+    // I4: monitor presets that mimic real hardware: the phosphor, persistence (burn-in), scan
+    // line visibility, convergence, grid and case colour of each. Every one has its bezel on.
+    {
+        // IBM 5151 (1981, the IBM PC's MDA monitor): P39 green phosphor with a very long
+        // persistence, 720x350 so no visible scan lines, a sharp 9x14 font, 80x25.
+        Profile p = amber;
+        p.id = "ibm-5151";
+        p.label = "IBM 5151 (green MDA)";
+        p.fx.fontColor = hex(0x4cff6a);
+        p.fx.chromaColor = 0.0f;
+        p.fx.ambientLight = 0.12f;
+        p.fx.bloom = 0.42f;
+        p.fx.burnIn = 0.68f;
+        p.fx.flickering = 0.04f;
+        p.fx.glowingLine = 0.05f;
+        p.fx.horizontalSync = 0.0f;
+        p.fx.jitter = 0.03f;
+        p.fx.rasterization = 0;
+        p.fx.rgbShift = 0.0f;
+        p.fx.screenCurvature = 0.25f;
+        p.fx.staticNoise = 0.03f;
+        p.fx.frame = true;
+        p.fx.frameColor = hex(0xc9c2b0);  // IBM pearl-white case
+        p.fx.frameShininess = 0.3f;
+        p.termRows = 25;
+        setFonts(p, {{"Px IBM MDA", 0}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // IBM 5153 (1983, the CGA colour monitor): the 16 CGA colours as the card sent them,
+        // 200-line text with visible scan lines, short-persistence P22 phosphors, 80x25.
+        Profile p = amber;
+        p.id = "ibm-5153";
+        p.label = "IBM 5153 (CGA color)";
+        p.fx.fontColor = hex(0xffffff);
+        p.fx.chromaColor = 1.0f;
+        p.fx.ambientLight = 0.12f;
+        p.fx.bloom = 0.22f;
+        p.fx.bloomRadiusHalfRes = 8;
+        p.fx.burnIn = 0.04f;
+        p.fx.flickering = 0.03f;
+        p.fx.glowingLine = 0.03f;
+        p.fx.horizontalSync = 0.0f;
+        p.fx.jitter = 0.03f;
+        p.fx.rasterization = 1;
+        p.fx.scanlinePeriod = 4.0f;
+        p.fx.rasterizationIntensity = 0.6f;
+        p.fx.rgbShift = 0.1f;
+        p.fx.screenCurvature = 0.3f;
+        p.fx.staticNoise = 0.03f;
+        p.fx.frame = true;
+        p.fx.frameColor = hex(0xc9c2b0);
+        p.fx.frameShininess = 0.3f;
+        p.palette = kCga;  // true CGA, dark blue included
+        p.fg = Color8{0xaa, 0xaa, 0xaa};
+        p.cursor = p.fg;
+        p.minFgGrey = 0.0f;
+        p.termRows = 25;
+        setFonts(p, {{"Px IBM CGA-2y", 16}, {"Px IBM CGA", 16}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // DEC VT220 (1983) with the amber tube: 240 visible scan lines, a soft glow, a medium
+        // persistence, a light grey case, 80x24.
+        Profile p = amber;
+        p.id = "dec-vt220";
+        p.label = "DEC VT220 (amber)";
+        p.fx.fontColor = hex(0xffb000);
+        p.fx.chromaColor = 0.0f;
+        p.fx.ambientLight = 0.15f;
+        p.fx.bloom = 0.5f;
+        p.fx.burnIn = 0.22f;
+        p.fx.flickering = 0.05f;
+        p.fx.glowingLine = 0.08f;
+        p.fx.horizontalSync = 0.03f;
+        p.fx.jitter = 0.04f;
+        p.fx.rasterization = 1;
+        p.fx.rasterizationIntensity = 0.7f;
+        p.fx.rgbShift = 0.0f;
+        p.fx.screenCurvature = 0.25f;
+        p.fx.staticNoise = 0.04f;
+        p.fx.frame = true;
+        p.fx.frameColor = hex(0xbdb8aa);
+        p.fx.frameShininess = 0.35f;
+        setFonts(p, {}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // Commodore 1702 (1982, the 8-bit home computer's colour monitor): light blue text on
+        // blue, composite colour fringes, visible scan lines, 40x25.
+        Profile p = amber;
+        p.id = "commodore-1702";
+        p.label = "Commodore 1702 (color, 40-col)";
+        p.fx.fontColor = hex(0xffffff);
+        p.fx.chromaColor = 1.0f;
+        p.fx.ambientLight = 0.1f;
+        p.fx.bloom = 0.35f;
+        p.fx.bloomRadiusHalfRes = 10;
+        p.fx.burnIn = 0.05f;
+        p.fx.flickering = 0.04f;
+        p.fx.glowingLine = 0.05f;
+        p.fx.horizontalSync = 0.02f;
+        p.fx.jitter = 0.05f;
+        p.fx.rasterization = 1;
+        p.fx.scanlinePeriod = 4.0f;
+        p.fx.rasterizationIntensity = 0.7f;
+        p.fx.rgbShift = 0.25f;
+        p.fx.screenCurvature = 0.35f;
+        p.fx.staticNoise = 0.06f;
+        p.fx.frame = true;
+        p.fx.frameColor = hex(0xa89b86);
+        p.fx.frameShininess = 0.3f;
+        p.palette = kC64;
+        p.fg = Color8{0x78, 0x69, 0xc4};
+        p.bg = Color8{0x40, 0x31, 0x8d};
+        p.cursor = p.fg;
+        p.minFgGrey = 0.0f;
+        p.termCols = 40;
+        p.termRows = 25;
+        setFonts(p, {{"C-64", 32}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // Apple ][ on a green monitor (P31): chunky 40x24 text, very visible scan lines, a
+        // short glow and a beige case.
+        Profile p = amber;
+        p.id = "apple-ii";
+        p.label = "Apple ][ (green, 40-col)";
+        p.fx.fontColor = hex(0x33ff33);
+        p.fx.chromaColor = 0.0f;
+        p.fx.ambientLight = 0.15f;
+        p.fx.bloom = 0.5f;
+        p.fx.burnIn = 0.3f;
+        p.fx.flickering = 0.06f;
+        p.fx.glowingLine = 0.1f;
+        p.fx.horizontalSync = 0.03f;
+        p.fx.jitter = 0.04f;
+        p.fx.rasterization = 1;
+        p.fx.scanlinePeriod = 4.0f;
+        p.fx.rgbShift = 0.0f;
+        p.fx.screenCurvature = 0.3f;
+        p.fx.staticNoise = 0.05f;
+        p.fx.frame = true;
+        p.fx.frameColor = hex(0xd8cfb8);
+        p.fx.frameShininess = 0.3f;
+        p.termCols = 40;
+        p.termRows = 24;
+        setFonts(p, {{"Px IBM CGA", 16}}, kTerminus);
+        v.push_back(p);
+    }
     {
         Profile p = amber;  // fonts-hermit / fonts-proggy (cool-retro-term's "modern" fonts)
         p.id = "modern";
@@ -404,6 +564,8 @@ std::string applyTubeOverrides(Profile& p, const TubeOverrides& o) {
         msg += "frame color must be #rrggbb. ";
     if (o.frameShininess >= 0) p.fx.frameShininess = std::min(1.0f, o.frameShininess);
     if (o.rgbShift >= 0) p.fx.rgbShift = std::min(1.0f, o.rgbShift);
+    if (o.gridCols > 0) p.termCols = std::min(o.gridCols, 1000);
+    if (o.gridRows > 0) p.termRows = std::min(o.gridRows, 500);
     return msg;
 }
 

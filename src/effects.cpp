@@ -191,6 +191,25 @@ EffectsQuality resolveEffectsQuality(EffectsQuality q, bool softwareRendering) {
     return softwareRendering ? EffectsQuality::Reduced : EffectsQuality::Full;
 }
 
+EffectParams applyEffectsIntensity(const EffectParams& p, int percent) {
+    if (percent >= 100) return p;
+    const float k = std::max(0, percent) / 100.0f;
+    EffectParams r = p;
+    r.bloom = p.bloom * k;
+    r.burnIn = p.burnIn * k;
+    r.ambientLight = p.ambientLight * k;
+    r.flickering = p.flickering * k;
+    r.glowingLine = p.glowingLine * k;
+    r.horizontalSync = p.horizontalSync * k;
+    r.jitter = p.jitter * k;
+    r.screenCurvature = p.screenCurvature * k;
+    r.staticNoise = p.staticNoise * k;
+    r.rgbShift = p.rgbShift * k;
+    r.rasterizationIntensity = p.rasterizationIntensity * k;
+    if (k == 0.0f) r.rasterization = 0;
+    return r;
+}
+
 EffectParams applyEffectsQuality(const EffectParams& p, EffectsQuality resolved) {
     EffectParams r = p;
     if (resolved == EffectsQuality::Reduced || resolved == EffectsQuality::Static) {

@@ -129,7 +129,8 @@ int main() {
         std::set<std::string> seen;
         for (const auto& p : all) {
             if (p.id == "plain" || p.id == "green" || p.id == "green-scanlines" || p.id == "ibm-3278" ||
-                p.id.rfind("pixel-", 0) == 0 || p.id == "modern")  // M5 font profiles: amber's palette
+                p.id.rfind("pixel-", 0) == 0 || p.id == "modern" ||  // M5 font profiles: amber's palette
+                p.id == "ibm-5151" || p.id == "dec-vt220" || p.id == "apple-ii")  // 1.1 mono monitor presets
                 continue;
             std::string key;
             for (const auto& c : p.palette) key += std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + ";";
@@ -141,11 +142,15 @@ int main() {
     }
     // Licence rule (docs/FONTS.md, docs/PACKAGING.md): no Apple II, Commodore PET or C64 fonts, and
     // no "c64" profile.
+    // 1.1 (I4): the monitor presets are named for the real monitors on the editor's word
+    // (2026-11-24); they use no Apple or Commodore font.
+    auto monitorPreset = [](const std::string& id) { return id == "commodore-1702" || id == "apple-ii"; };
     for (const auto& p : all) {
         std::string id = p.id;
         std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
-        CHECK(id.find("c64") == std::string::npos && id.find("commodore") == std::string::npos &&
-              id.find("apple") == std::string::npos && id.find("pet") == std::string::npos);
+        if (!monitorPreset(p.id))
+            CHECK(id.find("c64") == std::string::npos && id.find("commodore") == std::string::npos &&
+                  id.find("apple") == std::string::npos && id.find("pet") == std::string::npos);
         for (const auto& f : p.fonts) {
             std::string fam = f.family;
             std::transform(fam.begin(), fam.end(), fam.begin(), [](unsigned char c) { return std::tolower(c); });
@@ -153,7 +158,7 @@ int main() {
             // with the mark is Debian fonts-sixtyfour's exact "C-64" (OFL-1.1, editor decision M5),
             // and only in pixel-40col.
             if (fam == "c-64") {
-                if (f.family != "C-64" || p.id != "pixel-40col") {
+                if (f.family != "C-64" || (p.id != "pixel-40col" && p.id != "commodore-1702")) {
                     std::fprintf(stderr, "%s uses '%s' (only pixel-40col may use C-64)\n", p.id.c_str(), f.family.c_str());
                     ++failures;
                 }
@@ -167,11 +172,32 @@ int main() {
         }
     }
     CHECK(findProfile("c64") == nullptr);
+    // I4: the monitor presets, each with its bezel on and its own grid.
+    for (const char* id : {"ibm-5151", "ibm-5153", "dec-vt220", "commodore-1702", "apple-ii"}) {
+        const Profile* m = findProfile(id);
+        CHECK(m != nullptr);
+        if (m) CHECK(m->effects && m->fx.frame && m->bezelOption && m->crtAspect);
+    }
+    if (const Profile* m = findProfile("ibm-5151")) CHECK(m->termCols == 80 && m->termRows == 25 && m->fx.burnIn > 0.5f);
+    if (const Profile* m = findProfile("ibm-5153")) CHECK(m->fx.chromaColor == 1.0f && m->fx.rasterization == 1);
+    if (const Profile* m = findProfile("commodore-1702")) CHECK(m->termCols == 40 && m->termRows == 25 && m->fx.rgbShift > 0);
+    if (const Profile* m = findProfile("apple-ii")) CHECK(m->termCols == 40 && m->termRows == 24);
+    if (const Profile* m = findProfile("dec-vt220")) CHECK(m->termCols == 80 && m->termRows == 24);
+    // I10: intensity 100 is the profile as designed, 0 a flat still tube, 50 half of each effect.
+    if (const Profile* a = findProfile("amber")) {
+        CHECK(sameEffectParams(applyEffectsIntensity(a->fx, 100), a->fx));
+        const EffectParams z = applyEffectsIntensity(a->fx, 0);
+        CHECK(z.bloom == 0 && z.burnIn == 0 && z.screenCurvature == 0 && !z.animated() && z.rasterization == 0);
+        CHECK(z.fontColor.r == a->fx.fontColor.r && z.brightness == a->fx.brightness);  // colour stays
+        const EffectParams h = applyEffectsIntensity(a->fx, 50);
+        CHECK(near(h.bloom, a->fx.bloom * 0.5f) && near(h.screenCurvature, a->fx.screenCurvature * 0.5f));
+    }
     // M5 item 2: neutral profile names (no Atari/Amiga/Commodore/C64 marks in id or label);
     // fonts-sixtyfour ("C-64") is in pixel-40col (editor decision, docs/FONTS.md).
     for (const char* id : {"pixel-8bit", "pixel-hires-mono", "pixel-16bit", "pixel-40col", "modern"})
         CHECK(findProfile(id) != nullptr);
     for (const auto& p : all) {
+        if (monitorPreset(p.id)) continue;
         std::string s = p.id + " " + p.label;
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
         CHECK(s.find("atari") == std::string::npos && s.find("amiga") == std::string::npos &&
