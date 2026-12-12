@@ -470,20 +470,22 @@ std::vector<Profile> makeProfiles() {
         p.label = "Commodore 1702 (color, 40-col)";
         p.fx.fontColor = hex(0xffffff);
         p.fx.chromaColor = 1.0f;
-        p.fx.ambientLight = 0.1f;
-        p.fx.bloom = 0.35f;
-        p.fx.bloomRadiusHalfRes = 10;
-        p.fx.burnIn = 0.05f;
-        p.fx.flickering = 0.04f;
-        p.fx.glowingLine = 0.05f;
-        p.fx.horizontalSync = 0.02f;
-        p.fx.jitter = 0.05f;
+        // A sharp TV-class tube: a little glow and colour fringing, no smear, so light blue on
+        // blue stays readable.
+        p.fx.ambientLight = 0.04f;
+        p.fx.bloom = 0.12f;
+        p.fx.bloomRadiusHalfRes = 6;
+        p.fx.burnIn = 0.0f;
+        p.fx.flickering = 0.03f;
+        p.fx.glowingLine = 0.03f;
+        p.fx.horizontalSync = 0.01f;
+        p.fx.jitter = 0.0f;
         p.fx.rasterization = 1;
         p.fx.scanlinePeriod = 4.0f;
-        p.fx.rasterizationIntensity = 0.7f;
-        p.fx.rgbShift = 0.25f;
-        p.fx.screenCurvature = 0.35f;
-        p.fx.staticNoise = 0.06f;
+        p.fx.rasterizationIntensity = 0.5f;
+        p.fx.rgbShift = 0.1f;
+        p.fx.screenCurvature = 0.3f;
+        p.fx.staticNoise = 0.03f;
         p.fx.frame = true;
         p.fx.frameColor = hex(0xa89b86);
         p.fx.frameShininess = 0.3f;
