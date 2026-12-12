@@ -26,7 +26,8 @@ std::vector<std::string> commandFromExecArgs(const std::vector<std::string>& arg
 
 // G6: --tab and --window. Options before the first one apply to every window; each one starts
 // the options of a window (1.1 has no tabs: --tab opens a window). -x, --execute and -- take
-// the rest of the line; -e takes the words up to the next --tab or --window. Without either,
+// the rest of the line; -e takes the words up to the next --tab or --window. A command (-e,
+// --command) before the first separator is a first window of its own. Without a separator,
 // one window with all the arguments.
 std::vector<std::vector<std::string>> splitWindows(const std::vector<std::string>& args);
 

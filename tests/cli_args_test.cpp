@@ -56,6 +56,12 @@ int main() {
     CHECK((splitWindows({"--tab"}) == std::vector<V>{{}}));
     CHECK((splitWindows({"--hold", "--tab", "-e", "top", "--window", "--command=htop"}) ==
            std::vector<V>{{"--hold", "-e", "top"}, {"--hold", "--command=htop"}}));
+    // A command before the first --tab is the first window's own; the other options are shared.
+    CHECK((splitWindows({"--hold", "-e", "top", "--tab", "-e", "htop"}) ==
+           std::vector<V>{{"--hold", "-e", "top"}, {"--hold", "-e", "htop"}}));
+    CHECK((splitWindows({"--command", "top -d 5", "-T", "t", "--window", "--command=htop"}) ==
+           std::vector<V>{{"--command", "top -d 5", "-T", "t"}, {"-T", "t", "--command=htop"}}));
+    CHECK((splitWindows({"--command=top", "--tab"}) == std::vector<V>{{"--command=top"}, {}}));
     // -x takes the rest of the line, --tab included.
     CHECK((splitWindows({"-x", "echo", "--tab"}) == std::vector<V>{{"-x", "echo", "--tab"}}));
     CHECK((splitWindows({"--", "ls", "--window"}) == std::vector<V>{{"--", "ls", "--window"}}));

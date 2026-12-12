@@ -80,11 +80,13 @@ std::vector<std::string> commandFromExecArgs(const std::vector<std::string>& arg
 std::vector<std::vector<std::string>> splitWindows(const std::vector<std::string>& args) {
     // Options before the first --tab / --window apply to every window; each --tab or --window
     // starts the options of one more window (G6). -x/--execute and -- take the rest of the line;
-    // -e takes the words up to the next --tab or --window.
-    std::vector<std::string> general;
+    // -e takes the words up to the next --tab or --window. A command (-e or --command) before
+    // the first separator belongs to a first window of its own, as in xfce4-terminal
+    // ("-e top --tab -e htop" is two windows); the other options there still go to every window.
+    std::vector<std::string> general, shared;
     std::vector<std::vector<std::string>> windows;
     std::vector<std::string>* cur = &general;
-    bool rest = false, execWords = false;
+    bool rest = false, execWords = false, firstHasCommand = false, commandValue = false;
     for (const auto& a : args) {
         if (rest) {
             cur->push_back(a);
@@ -97,13 +99,29 @@ std::vector<std::vector<std::string>> splitWindows(const std::vector<std::string
             continue;
         }
         cur->push_back(a);
+        const bool inGeneral = windows.empty();
         if (execWords) continue;
+        if (commandValue) {  // the value of "--command VALUE"
+            commandValue = false;
+            continue;
+        }
         if (a == "-x" || a == "--execute" || a == "--") rest = true;
-        else if (a == "-e") execWords = true;
+        else if (a == "-e") {
+            execWords = true;
+            if (inGeneral) firstHasCommand = true;
+        } else if (a == "--command" || a.compare(0, 10, "--command=") == 0) {
+            commandValue = a == "--command";
+            if (inGeneral) firstHasCommand = true;
+        } else if (inGeneral) shared.push_back(a);
     }
     if (windows.empty()) return {general};
-    for (auto& w : windows) w.insert(w.begin(), general.begin(), general.end());
-    return windows;
+    std::vector<std::vector<std::string>> out;
+    if (firstHasCommand) out.push_back(general);
+    for (auto& w : windows) {
+        w.insert(w.begin(), (firstHasCommand ? shared : general).begin(), (firstHasCommand ? shared : general).end());
+        out.push_back(std::move(w));
+    }
+    return out;
 }
 
 }  // namespace lterm

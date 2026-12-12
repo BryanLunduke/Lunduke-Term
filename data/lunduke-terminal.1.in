@@ -80,7 +80,11 @@ also works).
 .B \-\-tab
 .PD
 Start the options of another window.
-Options before the first of these apply to every window.
+Options before the first of these apply to every window, except a command
+.RB ( \-e " or " \-\-command ),
+which opens a first window of its own:
+.B lunduke-terminal \-e top \-\-tab \-e htop
+opens two windows.
 Because each window holds one terminal,
 .B \-\-tab
 opens a new window too.
