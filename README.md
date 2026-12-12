@@ -53,6 +53,16 @@ plain profile and Ctrl+Shift+E no longer leave the window blank once effects hav
 path; the Settings "Font size (px)" field follows the chosen profile; custom profiles (create, copy
 from a built-in, edit every option, rename, delete); the amber entry is no longer labelled "(default)".
 
+1.1.0-4: one terminal per window (tabs are gone; New Window is Ctrl+Shift+N and `--tab` opens a
+window); a menubar (File, Edit, View, Terminal, Help; Ctrl+Shift+M or `--hide-menubar` hides it) and a
+richer right-click menu; a CRT warm-up when a window opens and a power-off when it closes
+(`--no-crt-animation`, `crt-animation=false`, or GTK animations off skip it); an effects intensity
+setting (`--effects-intensity 0..100`, Settings slider, View menu) that scales every effect; five
+monitor presets (`ibm-5151`, `ibm-5153`, `dec-vt220`, `commodore-1702`, `apple-ii`); `-e "cmd args"`
+as one string; the xfce4-terminal/gnome-terminal options `--tab`, `--window`, `--geometry`,
+`--maximize`, `--fullscreen`, `-H`/`--hold`, `--command=`, `--zoom`, `--class`, `--role`,
+`--disable-server` and `--`; and dropping files (their quoted paths are typed) or text on the terminal.
+
 | Part | Where |
 |---|---|
 | libvterm + PTY session, scrollback, keyboard/mouse | `src/vterm_session.*`, `src/terminal_view.*` |
@@ -61,9 +71,10 @@ from a built-in, edit every option, rename, delete); the amber entry is no longe
 | GLSL pipeline (GtkGLArea or headless EGL) | `src/gl_pipeline.*`, `src/gl_shaders.hpp`, `src/gl_effects.*` |
 | C++ fallback effects, row-parallel | `src/effects.*`, `src/cpu_effects.*`, `src/thread_pool.*` |
 | Profiles and palettes | `src/profiles.*` |
-| Window: tabs, search bar, settings dialog | `src/terminal_window.*` |
+| Window: one terminal, menubar, search bar, settings dialog, CRT warm-up/power-off | `src/terminal_window.*`, `src/crt_animation.*` |
+| Command line (`-e` splitting, `--geometry`, `--zoom`, `--tab`/`--window`) | `src/cli.*` |
 | Scrollback search (wrap-joined, case-folded) | `src/search.*` |
-| Desktop file, XFCE helper, metainfo, icon; Debian package 1.1.0-3 | `data/`, `debian/`, `packaging/build-deb.sh`, `docs/PACKAGING.md` |
+| Desktop file, XFCE helper, metainfo, icon; Debian package 1.1.0-4 | `data/`, `debian/`, `packaging/build-deb.sh`, `docs/PACKAGING.md` |
 | Font choice and fallback (fontconfig) | `src/font_resolve.*` |
 | Benchmarks | `tools/m1_bench.cpp`, `tools/bench-m1.sh`, `tools/m0_bench.cpp` |
 | Fuzzing (libFuzzer harness, seeds) | `tools/fuzz/`, `docs/FUZZING.md` |
@@ -106,30 +117,32 @@ Options: `--profile ID`, `--effects`/`--no-effects`, `--renderer auto|gl|cpu`, `
 `--effects-quality auto|full|reduced|static`, `--cpu-budget PCT` (software rendering only, percent of one core, default 15, 0 = off), `--frame`/`--no-frame`
 (bezel; amber/green/green-scanlines/vintage/paper-white only, ignored with a warning elsewhere), `--frame-size PX`
 (logical px, default 28), `--frame-color #RRGGBB`, `--frame-shininess 0..1` (reflection and
-highlights), `--rgb-shift X` (CRT `rbgShift`, 0 = off), `-T/--title TEXT` (also `--title=TEXT`), `--cwd DIR`, `--workdir DIR`, `--working-directory DIR` (also `--opt=DIR`), `-e COMMAND...`, `-x COMMAND...`, `--execute COMMAND...` (`-e`/`-x`/`--execute` must be last; the rest of the line is the command, passed to exec), `-h/--help` (all options and keys), `--version`.
+highlights), `--rgb-shift X` (CRT `rbgShift`, 0 = off), `-T/--title TEXT` (also `--title=TEXT`), `--cwd DIR`, `--workdir DIR`, `--working-directory DIR` (also `--opt=DIR`), `-e COMMAND...` (one quoted string such as `-e "htop -d 5"` is split like a shell would; several words are passed to exec as they are), `-x COMMAND...`, `--execute COMMAND...`, `-- COMMAND...` (the rest of the line is the command, passed to exec), `--command=CMD`, `--tab`/`--window` (start the options of another window), `--geometry COLSxROWS[+X+Y]`, `--maximize`, `--fullscreen`, `-H`/`--hold`, `--zoom Z` (factor such as 1.5, or a level -7..7), `--class CLASS`, `--role ROLE`, `--disable-server` (accepted; every window is its own process), `--show-menubar`/`--hide-menubar`, `--effects-intensity 0..100`, `--crt-animation`/`--no-crt-animation`, `-h/--help` (all options and keys), `--version`.
 An unknown option exits with status 2, and so does a bad value for `--renderer`, `--on-exit`, `--cursor-shape`
 or `--effects-quality`; other option values are not checked.
 A press on the bezel neither selects nor is reported to the application; a drag that leaves the
 glass clamps to the edge cells.
-Right-click opens a menu with Copy (greyed out without a selection), Paste and Settings; when the
-application uses the mouse, Shift+right-click opens it.
+Right-click opens a menu with Copy (greyed out without a selection), Paste, Select All, New Window,
+Find, Profile, CRT Effects, Effects Intensity, zoom, Fullscreen, Show Menubar and Preferences; when the
+application uses the mouse, Shift+right-click opens it. Dropping files types their shell-quoted paths;
+dropping text pastes it (with the same confirmation as a paste).
 Keys: F11 toggles fullscreen (Shift/Ctrl/Alt/Super+F11 still reach the program). Font zoom: Ctrl+= or Ctrl++ (also keypad +)
 makes the font 1 px bigger, Ctrl+- (keypad -) 1 px smaller (within 6–96 px; a size set outside that range only steps
 back toward it), Ctrl+0 (keypad 0) goes back to the profile's size, or to the
-`--font-px`/Settings size if one is set; the zoom is per tab, is not saved (the Settings font size field and "Save as default"
+`--font-px`/Settings size if one is set; the zoom is per window, is not saved (the Settings font size field and "Save as default"
 ignore it) and starts again at 0 when the profile or the font size is changed. Ctrl+Shift+E toggles effects, Ctrl+Shift+P cycles the profiles (built-in, then custom), Ctrl+Shift+C/V copy/paste,
 Shift+PgUp/PgDn/Home/End scroll back, Shift+Insert or middle-click pastes PRIMARY, Shift bypasses
-mouse reporting. Tabs: Ctrl+Shift+T opens a tab (in the current tab's working directory),
-Ctrl+Shift+W closes it (asking first if a program other than the shell runs in it), Ctrl+PgUp/PgDn switch (wrapping); the tab bar shows only with two or more
-tabs, and hidden tabs do not animate. Search: Ctrl+Shift+F opens the search bar over the scrollback
+mouse reporting. Windows: Ctrl+Shift+N opens a new window, Ctrl+Shift+W (or Ctrl+Shift+Q) closes this one
+(asking first if a program other than the shell runs in it), Ctrl+Shift+A selects all, Ctrl+Shift+M shows or hides the
+menubar; a hidden or minimized window does not animate. Search: Ctrl+Shift+F opens the search bar over the scrollback
 (matches highlighted, current one in orange, "N of M"); Enter goes to the next older match,
 Shift+Enter to the newer one, Escape closes. Settings: Ctrl+Shift+S opens a dialog for profile,
-font and size (the size field shows the profile's own size; typing another size overrides it until the profile changes), effects quality, scrollback lines and bezel; changes apply live to every tab in the window and to new tabs;
+font and size (the size field shows the profile's own size; typing another size overrides it until the profile changes), effects quality, effects intensity, the CRT warm-up/power-off switch, scrollback lines and bezel; changes apply live to the window;
 "Save as default" writes them to the settings file (other keys are kept; a corrupt file is kept as `settings.ini.corrupt` and replaced). Defaults can be set in
 `~/.config/lunduke-terminal/settings.ini` (group `[terminal]`, keys `profile`, `effects`,
 `renderer`, `threads`, `effects-fps`, `max-fps`, `pause-unfocused`, `font`, `font-px`,
 `scrollback-lines`, `login-shell`, `cwd`, `on-exit`, `bell`, `cursor-shape`, `cursor-blink`, `word-chars`,
-`effects-quality`, `cpu-budget`, `frame`, `frame-size`, `frame-color`, `frame-shininess`, `rgb-shift`).
+`effects-quality`, `effects-intensity`, `crt-animation`, `menubar`, `cpu-budget`, `frame`, `frame-size`, `frame-color`, `frame-shininess`, `rgb-shift`).
 Custom profiles: in Settings, "New..." starts from plain, "Copy to custom profile..." starts from the
 selected profile, and "Edit...", "Rename..." and "Delete" work on custom profiles only (built-ins are
 read-only). Each one is a file `~/.config/lunduke-terminal/profiles/NAME.ini` (`$XDG_CONFIG_HOME`;
