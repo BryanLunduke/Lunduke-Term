@@ -798,6 +798,9 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
         case GDK_KEY_f: showSearch(); return true;
         case GDK_KEY_s: showSettings(); return true;
         case GDK_KEY_m: setMenubarShown(!menubarShown()); return true;
+        case GDK_KEY_a:
+            if (view_) view_->selectAll();
+            return true;
         default: break;
         }
     }
