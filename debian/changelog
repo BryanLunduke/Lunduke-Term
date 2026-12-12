@@ -1,3 +1,28 @@
+lunduke-terminal (1.1.0-4) unstable; urgency=medium
+
+  * One terminal per window. Tabs, the tab bar and the tab keys are gone;
+    File > New Window (Ctrl+Shift+N) starts another window, and --tab
+    opens a window too.
+  * Add a menubar (File, Edit, View, Terminal, Help), hidden with
+    Ctrl+Shift+M, View > Show Menubar or --hide-menubar. The right-click
+    menu adds Select All, New Window, Find, Profile, CRT Effects, Effects
+    Intensity, zoom, Fullscreen, Show Menubar and Preferences.
+  * CRT warm-up when a window opens and power-off when it closes.
+    --no-crt-animation, crt-animation=false in settings.ini, or the
+    desktop's animations switch turn it off.
+  * Effects intensity (0 to 100 %): one setting that scales every CRT
+    effect. Settings slider, View menu, --effects-intensity.
+  * Monitor presets: IBM 5151, IBM 5153 (CGA), DEC VT220, Commodore 1702
+    and Apple ][.
+  * -e "cmd args" as one quoted string is split like a shell would.
+  * xfce4-terminal and gnome-terminal options: --tab, --window,
+    --geometry, --maximize, --fullscreen, -H/--hold, --command=, --zoom,
+    --class, --role, --disable-server and --.
+  * Drop files on the terminal to type their quoted paths, or drop text.
+  * Ctrl+Shift+A selects all.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Sat, 12 Dec 2026 22:30:00 +0000
+
 lunduke-terminal (1.1.0-3) unstable; urgency=medium
 
   * Install the CRT Monitor icon (scalable SVG plus hicolor PNGs at

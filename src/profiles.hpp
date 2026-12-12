@@ -55,6 +55,7 @@ struct TubeOverrides {
     std::string frameColor;     // #rrggbb
     float frameShininess = -1;  // 0..1
     float rgbShift = -1;        // CRT rbgShift slider value, 0..1
+    int gridCols = 0, gridRows = 0;  // --geometry COLSxROWS: the window's grid (0 = the profile's)
 };
 // Applies `o` to p.fx; returns a message for an override that was ignored or invalid ("" = ok).
 std::string applyTubeOverrides(Profile& p, const TubeOverrides& o);

@@ -163,7 +163,7 @@ static void testSettingsFontPx() {
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(300);
     GdkEventKey e = keyEv(GDK_KEY_S, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
     CHECK(w.handleKey(&e));
@@ -210,7 +210,7 @@ static void testFullscreenKey() {
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.show();
-    w.newTab(true);
+    w.start();
     pump(300);
     GdkEventKey e = keyEv(GDK_KEY_F11, 0);
     GdkEventKey shifted = keyEv(GDK_KEY_F11, GDK_SHIFT_MASK);
@@ -255,7 +255,7 @@ static void testFontZoom() {
     w.settingsFile = saved;
     w.set_default_size(800, 500);
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(300);
     CHECK(v);
     if (!v) return;
@@ -403,7 +403,7 @@ static void testContextMenu() {
     CHECK(v.start());
     CHECK(waitFor([&] { return screenText(v.shownGrid()).find("READY-MENU") != std::string::npos; }, 5000));
     CHECK(v.contextCopy().get_label() == "_Copy" && v.contextPaste().get_label() == "_Paste" &&
-          v.contextSettings().get_label() == "_Settings");
+          v.contextSettings().get_label() == "_Preferences...");
     const double x0 = v.marginX() + 2, y0 = v.marginY() + 4;
     // No selection: Copy is disabled, Paste and Settings are not.
     v.testButton(true, 3, x0 + 100, y0 + 40);
@@ -457,7 +457,7 @@ static void testContextMenuWindow() {
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     CHECK(v && waitFor([&] { return screenText(v->shownGrid()).find("MOUSE-ON") != std::string::npos; }, 5000));
     if (!v) return;
     pump(200);
@@ -478,6 +478,100 @@ static void testContextMenuWindow() {
     std::printf("context menu: mouse reporting %s the plain right-click; Shift+right-click menu; Settings %s\n",
                 "takes", w.settingsDialog() && w.settingsDialog()->get_visible() ? "opened the dialog" : "did nothing");
     if (w.settingsDialog()) w.settingsDialog()->response(Gtk::RESPONSE_CLOSE);
+}
+
+// ---- 1.1 (G16/I12): the richer right-click menu and the menubar ----
+static void testRicherMenus() {
+    ViewOptions o;
+    o.profile = "amber";
+    o.crtAnimation = false;
+    o.command = {"/bin/sh", "-c", "echo LINE-ONE; echo LINE-TWO; exec cat"};
+    TerminalWindow w(o);
+    w.settingsFile = "/dev/null";
+    w.set_default_size(800, 500);  // unsized, the menubar's width gives a 21x1 grid
+    w.show();
+    TerminalView* v = w.start();
+    CHECK(v && waitFor([&] { return screenText(v->shownGrid()).find("LINE-TWO") != std::string::npos; }, 5000));
+    if (!v) return;
+    // Menubar: File, Edit, View, Terminal, Help, without mnemonics (Alt+letter is the program's).
+    std::vector<std::string> tops;
+    for (Gtk::Widget* c : w.menuBar().get_children())
+        if (auto* mi = dynamic_cast<Gtk::MenuItem*>(c)) tops.push_back(mi->get_label());
+    CHECK((tops == std::vector<std::string>{"File", "Edit", "View", "Terminal", "Help"}));
+    CHECK(w.menubarShown());
+    v->popupContextMenuForTest();
+    // Profiles: every built-in, the current one checked.
+    int items = 0, active = 0;
+    Gtk::RadioMenuItem* green = nullptr;
+    for (Gtk::Widget* c : v->contextProfiles().get_children())
+        if (auto* r = dynamic_cast<Gtk::RadioMenuItem*>(c)) {
+            ++items;
+            if (r->get_active()) {
+                ++active;
+                CHECK(r->get_label() == findProfile("amber")->label);
+            }
+            if (r->get_label() == findProfile("green")->label) green = r;
+        }
+    CHECK(items == static_cast<int>(builtinProfiles().size()) && active == 1 && green);
+    CHECK(v->contextEffects().get_active() && v->contextMenubar().get_active());
+    // No tab entries anywhere in the right-click menu.
+    for (Gtk::Widget* c : v->contextMenu().get_children())
+        if (auto* mi = dynamic_cast<Gtk::MenuItem*>(c)) CHECK(mi->get_label().find("Tab") == Glib::ustring::npos);
+    if (green) green->set_active(true);
+    pump(200);
+    CHECK(v->profile().id == "green");
+    // Effects Intensity 50 %.
+    for (Gtk::Widget* c : v->contextIntensity().get_children())
+        if (auto* r = dynamic_cast<Gtk::RadioMenuItem*>(c))
+            if (r->get_label() == "50 %") r->set_active(true);
+    pump(100);
+    CHECK(v->effectsIntensity() == 50);
+    // The effects toggle and Select All.
+    v->contextEffects().set_active(false);
+    pump(100);
+    CHECK(!v->effectsOn());
+    v->contextSelectAll().activate();
+    pump(100);
+    std::printf("menus: select all '%s'\n", v->selectionText().substr(0, 40).c_str());
+    CHECK(v->selectionText().find("LINE-ONE") != std::string::npos && v->selectionText().find("LINE-TWO") != std::string::npos);
+    // New Window and Show Menubar go to the window.
+    std::vector<std::string> spawned;
+    w.spawnHook = [&](const std::vector<std::string>& a) { spawned = a; };
+    v->contextNewWindow().activate();
+    CHECK(!spawned.empty());
+    const std::string ini = Glib::build_filename(Glib::get_tmp_dir(), "lterm-menubar-" + std::to_string(getpid()) + ".ini");
+    w.settingsFile = ini;
+    v->popupContextMenuForTest();
+    v->contextMenubar().set_active(false);
+    pump(100);
+    CHECK(!w.menubarShown());
+    std::string text;
+    try { text = Glib::file_get_contents(ini); } catch (...) {}
+    CHECK(text.find("menubar=false") != std::string::npos);
+    GdkEventKey e = keyEv(GDK_KEY_M, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+    CHECK(w.handleKey(&e));
+    CHECK(w.menubarShown());
+    g_unlink(ini.c_str());
+    std::printf("menus: %d profiles, intensity, effects, select all, new window, menubar ok\n", items);
+}
+
+// ---- 1.1 (G14): drag and drop ----
+static void testDrop() {
+    CHECK(droppedUrisText({"file:///tmp/a%20b.txt", "file:///tmp/it's"}) == "'/tmp/a b.txt' '/tmp/it'\\''s' ");
+    CHECK(droppedUrisText({"https://example.com/x"}) == "https://example.com/x ");
+    ViewOptions o;
+    o.profile = "plain";
+    o.confirmPaste = false;
+    o.command = {"/bin/sh", "-c", "echo READY-DROP; exec cat"};
+    Win w(o);
+    TerminalView& v = *w.view;
+    CHECK(v.start());
+    CHECK(waitFor([&] { return screenText(v.shownGrid()).find("READY-DROP") != std::string::npos; }, 5000));
+    v.dropForTest({"file:///tmp/dropped%20file.txt"}, "");
+    CHECK(waitFor([&] { return screenText(v.shownGrid()).find("'/tmp/dropped file.txt'") != std::string::npos; }, 3000));
+    v.dropForTest({}, "DROPPED-TEXT");
+    CHECK(waitFor([&] { return screenText(v.shownGrid()).find("DROPPED-TEXT") != std::string::npos; }, 3000));
+    std::printf("drop: a file pasted its quoted path, text pasted as it is\n");
 }
 
 // ---- PR #7 review: the Copy item asks Selection::hasText (no text built) ----
@@ -620,7 +714,7 @@ static void testBrokenProfileFileKept() {
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(200);
     w.showSettings();
     pump(100);
@@ -660,7 +754,7 @@ static void testBrokenProfileFileKept() {
     CHECK(customProfiles().empty());
     CHECK(fileText(badColor) == badText && fileText(broken) == brokenText);
     d->response(Gtk::RESPONSE_CLOSE);
-    if (v) w.closeTab(v);
+    if (v) w.closeTerminal();
     pump(100);
     g_unlink(badColor.c_str());
     g_unlink(broken.c_str());
@@ -677,7 +771,7 @@ static void testDeleteSavedDefault() {
     TerminalWindow w(o);
     w.settingsFile = ini;
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(200);
     w.showSettings();
     pump(100);
@@ -716,7 +810,7 @@ static void testDeleteSavedDefault() {
     CHECK(after.find("keep=yes") != std::string::npos && after.find("scrollback-lines=") != std::string::npos);
     CHECK(customProfiles().empty());
     d->response(Gtk::RESPONSE_CLOSE);
-    if (v) w.closeTab(v);
+    if (v) w.closeTerminal();
     pump(100);
     g_unlink(ini.c_str());
 }
@@ -747,7 +841,7 @@ static void testCustomProfilesUi() {
     w.settingsFile = "/dev/null";
     w.set_default_size(800, 500);
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(300);
     w.showSettings();
     pump(200);
@@ -834,14 +928,14 @@ static void testCustomProfilesUi() {
         TerminalWindow w2(o2);
         w2.settingsFile = "/dev/null";
         w2.show();
-        TerminalView* v2 = w2.newTab(true);
+        TerminalView* v2 = w2.start();
         pump(300);
         CHECK(v2 && v2->profile().id == "custom:Mine" && v2->profile().fx.frame);
         w2.showSettings();
         pump(100);
         CHECK(w2.settingsDialog() && w2.settingsDialog()->profile.get_active_text() == "Mine");
         if (w2.settingsDialog()) w2.settingsDialog()->response(Gtk::RESPONSE_CLOSE);
-        if (v2) w2.closeTab(v2);
+        if (v2) w2.closeTerminal();
         pump(100);
     }
     // Rename: the file moves, the tab follows.
@@ -891,6 +985,8 @@ int main(int argc, char** argv) {
     testPlainRenders("gl");
     testPlainRenders("cpu");
     testSettingsFontPx();
+    testRicherMenus();
+    testDrop();
     {
         // The bell does not flash or beep unless a setting asks for it.
         CHECK(!ViewOptions{}.bellVisual);
@@ -903,9 +999,9 @@ int main(int argc, char** argv) {
         const WindowSize want = defaultWindowSize(o);
         TerminalWindow w(o);
         w.settingsFile = "/dev/null";
-        w.set_default_size(want.width, want.height);
+        w.set_default_size(want.width, want.height + w.menubarHeight());  // as main() does
         w.show();
-        TerminalView* v = w.newTab(true);
+        TerminalView* v = w.start();
         const int waitMs = ltermWaitMs(3000, 10000);
         CHECK(waitFor([&] { return v && v->session().cols() == kDefaultCols && v->session().rows() == kDefaultRows; }, waitMs));
         std::printf("default geometry: %dx%d logical -> %d cols x %d rows\n", want.width, want.height,

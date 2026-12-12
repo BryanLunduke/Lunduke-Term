@@ -288,6 +288,32 @@ SettingsValues parseSettingsIni(const std::string& text) {
         } else warn("confirm-paste", err);
         err = nullptr;
     }
+    if (g_key_file_has_key(kf, kGroup, "effects-intensity", nullptr)) {
+        const gint v = g_key_file_get_integer(kf, kGroup, "effects-intensity", &err);
+        if (!err) {
+            if (v >= 0 && v <= 100) {
+                o.hasEffectsIntensity = true;
+                o.effectsIntensity = v;
+            } else o.warnings.push_back("effects-intensity must be 0 to 100");
+        } else warn("effects-intensity", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "crt-animation", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "crt-animation", &err);
+        if (!err) {
+            o.hasCrtAnimation = true;
+            o.crtAnimation = v;
+        } else warn("crt-animation", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "menubar", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "menubar", &err);
+        if (!err) {
+            o.hasMenubar = true;
+            o.menubar = v;
+        } else warn("menubar", err);
+        err = nullptr;
+    }
     // A key this build does not read is kept on disk (Save does not strip unknown
     // keys) but it is not applied, so say so instead of ignoring it.
     if (gchar** keys = g_key_file_get_keys(kf, kGroup, nullptr, nullptr)) {
@@ -295,7 +321,8 @@ SettingsValues parseSettingsIni(const std::string& text) {
             "profile", "effects", "renderer", "threads", "effects-fps", "max-fps", "effects-quality",
             "cpu-budget", "pause-unfocused", "font", "font-px", "scrollback-lines", "login-shell", "cwd",
             "on-exit", "bell", "cursor-shape", "cursor-blink", "word-chars", "frame", "frame-size",
-            "frame-color", "frame-shininess", "rgb-shift", "scrollbar", "confirm-paste"};
+            "frame-color", "frame-shininess", "rgb-shift", "scrollbar", "confirm-paste", "effects-intensity",
+            "crt-animation", "menubar"};
         for (gchar** k = keys; *k; ++k) {
             bool ok = false;
             for (const char* n : known)

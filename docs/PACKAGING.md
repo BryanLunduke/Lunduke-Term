@@ -1,6 +1,6 @@
 # Lunduke Terminal — packaging notes
 
-Version **1.1.0** (Debian package **1.1.0-3**) is the default terminal
+Version **1.1.0** (Debian package **1.1.0-4**) is the default terminal
 on LCOS 1.1.0, in place of Cool Retro Term. `packaging/build-deb.sh` builds the binary `.deb`
 (`VERSION=1.1.0` in that script; the changelog revision is `-3`). Nothing here is uploaded,
 and this repository does not change lcos-live, apt or the ISO.
@@ -48,7 +48,7 @@ Wiring for the lcos-live image (this package does not edit that repository):
 | Piece | Name |
 |---|---|
 | Binary | `/usr/bin/lunduke-terminal` |
-| Package | `lunduke-terminal` `1.1.0-3`, `Provides: x-terminal-emulator` |
+| Package | `lunduke-terminal` `1.1.0-4`, `Provides: x-terminal-emulator` |
 | Alternative | `x-terminal-emulator` → `/usr/bin/lunduke-terminal`, priority **40** |
 | Man-page slave | link `/usr/share/man/man1/x-terminal-emulator.1.gz`, slave name `x-terminal-emulator.1.gz`, path `/usr/share/man/man1/lunduke-terminal.1.gz` |
 | Menu / panel launcher | `/usr/share/applications/org.lunduke.LundukeTerminal.desktop` |
@@ -146,11 +146,11 @@ the same way and is only a build tool. Put the tarballs in `third_party/cache/` 
 
 ## Build
 
-`packaging/build-deb.sh` checks that `VERSION`, `meson.build`, `debian/changelog` (`VERSION-3`)
+`packaging/build-deb.sh` checks that `VERSION`, `meson.build`, `debian/changelog` (`VERSION-4`)
 and the AppStream `<release>` agree, then runs `dpkg-buildpackage -us -uc -b`. The `.deb`
 lands in the parent directory. The source format stays `3.0 (native)`; a native *source*
 build rejects a Debian revision, so the script builds the binary package only. The package
-version is still `1.1.0-3`.
+version is still `1.1.0-4`.
 
 ## Not done (on purpose)
 

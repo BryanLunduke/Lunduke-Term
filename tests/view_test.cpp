@@ -319,65 +319,67 @@ static GdkEventKey keyEv(guint keyval, guint state) {
 }
 static const guint kCS = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
 
-static void testTabs() {
+// 1.1: one terminal per window. No tab shortcuts; New Window starts another process.
+static void testOneTerminal() {
     setenv("SHELL", "/bin/sh", 1);
     ViewOptions o;
-    o.profile = "amber";  // animated effects: hidden tabs must not tick
+    o.profile = "amber";
     o.onExit = "close";
-    o.command = {"/bin/sh", "-c", "echo first tab; exec sleep 30"};
+    o.command = {"/bin/sh", "-c", "echo first; exec sleep 30"};
     {
         TerminalWindow w(o);
         w.set_default_size(480, 320);
         w.show();
-        CHECK(w.newTab(true) != nullptr);
+        CHECK(w.start() != nullptr);
+        CHECK(w.start() == nullptr);  // once per window
         pump(300);
-        CHECK(w.tabCount() == 1 && !w.tabsShown());
+        CHECK(w.hasView() && w.view()->session().rowText(0).find("first") == 0);
+        // Tab shortcuts are gone: Ctrl+Shift+T and Ctrl+PgUp go to the program.
         GdkEventKey e = keyEv(GDK_KEY_T, kCS);
-        CHECK(w.handleKey(&e));
-        pump(300);
-        CHECK(w.tabCount() == 2 && w.tabsShown() && w.currentIndex() == 1);
-        CHECK(w.view(0)->session().rowText(0).find("first tab") == 0);
-        CHECK(w.view(1)->session().rowText(0).find("first tab") == std::string::npos);  // a shell, not -e
-        // Only the shown tab is "visible"; the other one is paused (no effects tick).
-        CHECK(!w.view(0)->windowVisible() && !w.view(0)->animating());
+        CHECK(!w.handleKey(&e));
         e = keyEv(GDK_KEY_Page_Up, GDK_CONTROL_MASK);
+        CHECK(!w.handleKey(&e));
+        // Ctrl+Shift+N: a new process with this profile, in the shell's directory.
+        std::vector<std::string> spawned;
+        w.spawnHook = [&](const std::vector<std::string>& a) { spawned = a; };
+        e = keyEv(GDK_KEY_N, kCS);
         CHECK(w.handleKey(&e));
-        pump(200);
-        CHECK(w.currentIndex() == 0);
-        CHECK(!w.view(1)->windowVisible() && !w.view(1)->animating());
-        e = keyEv(GDK_KEY_Page_Down, GDK_CONTROL_MASK);
-        CHECK(w.handleKey(&e));
-        pump(200);
-        CHECK(w.currentIndex() == 1);
-        // Ctrl+Shift+W closes the current tab; the tab bar goes with the second tab.
-        e = keyEv(GDK_KEY_W, kCS);
-        CHECK(w.handleKey(&e));
-        pump(200);
-        CHECK(w.tabCount() == 1 && !w.tabsShown() && w.currentIndex() == 0);
-        // A tab whose child exits closes itself (deferred: emitted from inside the view).
-        TerminalView* t2 = w.newTab();
-        CHECK(t2 != nullptr);
-        pump(300);
-        CHECK(w.tabCount() == 2);
-        if (t2) kill(t2->childPid(), SIGKILL);
-        for (int i = 0; i < 100 && w.tabCount() == 2; ++i) pump(20);
-        CHECK(w.tabCount() == 1);
-        // Closing the last tab hides the window.
-        TerminalView* last = w.view(0);
-        w.closeTab(last);
-        pump(100);
-        CHECK(w.tabCount() == 0 && !w.get_visible());
+        bool hasProfile = false, hasCwd = false;
+        for (size_t i = 0; i + 1 < spawned.size(); ++i) {
+            if (spawned[i] == "--profile" && spawned[i + 1] == "amber") hasProfile = true;
+            if (spawned[i] == "--working-directory" && !spawned[i + 1].empty()) hasCwd = true;
+        }
+        CHECK(!spawned.empty() && hasProfile && hasCwd);
+        // The child exits: the power-off plays (amber has effects), then the window hides.
+        kill(w.view()->childPid(), SIGKILL);
+        bool sawPowerOff = false;
+        for (int i = 0; i < 200 && w.get_visible(); ++i) {
+            sawPowerOff |= w.poweringOff();
+            pump(20);
+        }
+        std::printf("one terminal: power-off seen %d, window hidden %d\n", sawPowerOff, !w.get_visible());
+        CHECK(sawPowerOff == w.animationWanted() || sawPowerOff);
+        CHECK(!w.get_visible() && !w.hasView());
     }
     {
-        // Destroying a window with several live tabs (and an idle close pending) is clean.
+        // Without the animation the window goes at once.
+        ViewOptions q = o;
+        q.crtAnimation = false;
+        TerminalWindow w(q);
+        w.show();
+        CHECK(w.start() != nullptr);
+        pump(200);
+        CHECK(!w.animationWanted());
+        w.closeTerminal();
+        CHECK(!w.get_visible() && !w.hasView());
+    }
+    {
+        // Destroying a window whose child just died (an idle close pending) is clean.
         TerminalWindow w(o);
         w.show();
-        w.newTab(true);
-        w.newTab();
-        w.newTab();
+        w.start();
         pump(200);
-        CHECK(w.tabCount() == 3);
-        kill(w.view(2)->childPid(), SIGKILL);
+        kill(w.view()->childPid(), SIGKILL);
         pump(5);
     }
     pump(300);  // late idle callbacks must not touch the dead window (ASan)
@@ -513,7 +515,7 @@ static void testSearchBar() {
     TerminalWindow w(o);
     w.set_default_size(480, 320);
     w.show();
-    w.newTab(true);
+    w.start();
     pump(300);
     GdkEventKey e = keyEv(GDK_KEY_F, kCS);
     CHECK(w.handleKey(&e));
@@ -531,16 +533,12 @@ static void testSearchBar() {
     w.searchEntry().set_text("nothing here");
     for (int i = 0; i < 50 && w.searchStatus() != "No matches"; ++i) pump(20);
     CHECK(w.searchStatus() == "No matches");
-    // Search follows the tab: a new tab gets the query re-run on its own scrollback.
     w.searchEntry().set_text("alpha");
     for (int i = 0; i < 50 && w.searchStatus() != "1 of 1"; ++i) pump(20);
-    w.newTab();
-    pump(400);
-    CHECK(w.view(0)->searchCount() == 0);  // the old tab's highlights are gone
-    CHECK(w.searchStatus() == "No matches");
+    CHECK(w.view()->searchCount() == 1);
     w.hideSearch();
     CHECK(!w.searchShown());
-    for (int i = 0; i < w.tabCount(); ++i) CHECK(w.view(i)->searchCount() == 0);
+    CHECK(w.view()->searchCount() == 0);
 }
 
 static void testSettingsDialog() {
@@ -555,8 +553,7 @@ static void testSettingsDialog() {
     w.settingsFile = ini;
     w.set_default_size(480, 320);
     w.show();
-    w.newTab(true);
-    w.newTab();
+    w.start();
     pump(300);
     GdkEventKey e = keyEv(GDK_KEY_S, kCS);
     CHECK(w.handleKey(&e));
@@ -569,28 +566,29 @@ static void testSettingsDialog() {
     d->profile.set_active_id("amber");
     pump(100);
     CHECK(d->frame.get_sensitive());
-    for (int i = 0; i < w.tabCount(); ++i) CHECK(w.view(i)->profile().id == "amber");
+    CHECK(w.view()->profile().id == "amber");
     d->frame.set_active_id("1");
     d->quality.set_active_id("static");
     d->fontPx.set_value(19);
     d->scrollback.set_value(500);
     pump(300);
-    for (int i = 0; i < w.tabCount(); ++i) {
-        TerminalView& v = *w.view(i);
+    {
+        TerminalView& v = *w.view();
         CHECK(v.options().tube.frame == 1);
         CHECK(v.profile().id == "amber" && v.profile().fx.frame);
         CHECK(v.effectsQuality() == EffectsQuality::Static);
         CHECK(v.options().fontPx == 19);
         CHECK(v.session().scrollbackLimit() == 500);
     }
-    CHECK(w.view(w.currentIndex())->bezelActive());
+    CHECK(w.view()->bezelActive());
+    // I10: the intensity slider reaches the terminal and is saved.
+    d->intensity.set_value(40);
+    pump(100);
+    CHECK(w.view()->effectsIntensity() == 40);
+    CHECK(w.view()->effectParams().screenCurvature < findProfile("amber")->fx.screenCurvature);
     d->font.set_active_id("DejaVu Sans Mono");
     pump(100);
-    CHECK(w.view(0)->options().fontFamily == "DejaVu Sans Mono");
-    // New tabs get the dialog's settings.
-    TerminalView* t3 = w.newTab();
-    pump(200);
-    CHECK(t3 && t3->profile().id == "amber" && t3->options().fontPx == 19 && t3->session().scrollbackLimit() == 500);
+    CHECK(w.view()->options().fontFamily == "DejaVu Sans Mono");
     // Save as default: the dialog's keys are written, the others kept.
     d->save.clicked();
     Glib::KeyFile kf;
@@ -603,6 +601,7 @@ static void testSettingsDialog() {
         CHECK(kf.get_string("terminal", "font") == "DejaVu Sans Mono");
         CHECK(kf.get_string("terminal", "effects-quality") == "static");
         CHECK(kf.get_int64("terminal", "scrollback-lines") == 500);
+        CHECK(kf.get_integer("terminal", "effects-intensity") == 40);
     } catch (const Glib::Error& err) {
         std::fprintf(stderr, "settings.ini: %s\n", err.what().c_str());
         ++failures;
@@ -622,7 +621,7 @@ static void testSettingsDialog() {
         k2.load_from_file(ini);
         CHECK(!k2.has_key("terminal", "frame") && !k2.has_key("terminal", "font") && !k2.has_key("terminal", "font-px"));
     } catch (...) { ++failures; }
-    CHECK(!w.view(0)->effectsOn() && !w.view(0)->bezelActive());
+    CHECK(!w.view()->effectsOn() && !w.view()->bezelActive());
     d->response(Gtk::RESPONSE_CLOSE);
     CHECK(!d->get_visible());
     g_unlink(ini.c_str());
@@ -775,7 +774,7 @@ static void testCorruptSettings() {
     w.settingsFile = ini;
     w.set_default_size(480, 320);
     w.show();
-    w.newTab(true);
+    w.start();
     pump(200);
     w.showSettings();
     pump(100);
@@ -832,129 +831,81 @@ static char procState(pid_t pid) {  // 0: gone
     return p != std::string::npos && p + 2 < st.size() ? st[p + 2] : '?';
 }
 
-// M3 item 1c: closing tabs never blocks on the child; one that ignores SIGHUP is killed later.
-static void testTabClose() {
+// M3 item 1c: closing a window never blocks on the child; one that ignores SIGHUP is killed later.
+static void testWindowClose() {
     ViewOptions o;
     o.profile = "plain";  // M5: the default is amber now
+    o.crtAnimation = false;
     o.command = {"/bin/sh", "-c", "trap '' HUP; sleep 30"};  // ignores SIGHUP: needs the SIGKILL
-    {
-        TerminalWindow w(o);
-        w.set_default_size(480, 320);
-        w.trimDelayMs = 300;
-        w.show();
-        const int n = 20;
-        std::vector<pid_t> pids;
-        for (int i = 0; i < n; ++i) {
-            TerminalView* v = w.newTab(true);
-            CHECK(v);
-            if (v) pids.push_back(v->childPid());
-            pump(5);
-        }
-        pump(400);
-        double worst = 0, second = 0, total = 0;
-        while (w.tabCount() > 1) {
-            TerminalView* v = w.view(w.tabCount() - 1);
-            const auto t0 = std::chrono::steady_clock::now();
-            w.closeTab(v);
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            second = std::max(second, std::min(worst, ms));
-            worst = std::max(worst, ms);
-            total += ms;
-            pump(2);
-        }
-        CHECK(w.tabCount() == 1);
-        CHECK(TerminalView::pendingReaps() == n - 1);
-        // M4 item 4: the burst of closes schedules one malloc_trim, after trimDelayMs.
-        CHECK(w.trims() == 0);
-        // Right after the closes the children still run (they ignore SIGHUP)...
-        int running = 0;
-        for (int i = 1; i < n; ++i) running += procState(pids[i]) != 0;
-        // ...and are killed after the grace period and reaped: no zombies.
-        const auto c0 = std::chrono::steady_clock::now();
-        CHECK(waitFor([&] { return TerminalView::pendingReaps() == 0; }, ltermWaitMs(5000, 12000)));
-        const double goneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
-        int left = 0;
-        for (int i = 1; i < n; ++i) left += procState(pids[i]) != 0;
-        CHECK(left == 0);
-        // M2 regression: >= 50 ms per tab whose child ignores SIGHUP. The release build keeps the
-        // 25 ms limit and catches it; ASan+UBSan with every core busy measured 27.7 and 30.5 ms
-        // (review), so build-san only checks 75 ms (a gross regression, e.g. a blocking wait).
-        // PR #6 review: one close in 19 can be hit by a box stall (27.3 ms seen once in 10 serial
-        // release runs, view_test is ASan-linked with the slow unwinder), so the limit applies to
-        // the second-worst close and the worst may reach twice the limit. The M2 regression slows
-        // every close and still fails both checks.
-        const double closeLimit = ltermTimingLimitMs(25.0, 75.0);
-        std::printf("tab close (%s): %d closes, worst %.2f ms, total %.2f ms; %d still running right after, "
-                    "all reaped %.0f ms later (limit %.0f ms for the 2nd worst %.2f ms)\n", ltermBuildLabel(), n - 1, worst, total,
-                    running, goneMs, closeLimit, second);
-        CHECK(second < closeLimit);
-        CHECK(worst < 2 * closeLimit);
-        CHECK(waitFor([&] { return w.trims() >= 1; }, ltermWaitMs(3000, 8000)));
-        pump(500);
-        CHECK(w.trims() == 1);  // debounced: one trim for the 19 closes
-        std::printf("tab close trim: %d trim(s), RSS dropped %ld kB (ASan has its own allocator: ~0 here)\n", w.trims(), w.lastTrimKb());
+    const int n = 12;
+    std::vector<std::unique_ptr<TerminalWindow>> wins;
+    std::vector<pid_t> pids;
+    for (int i = 0; i < n; ++i) {
+        wins.push_back(std::make_unique<TerminalWindow>(o));
+        wins.back()->set_default_size(320, 200);
+        wins.back()->show();
+        TerminalView* v = wins.back()->start();
+        CHECK(v);
+        if (v) pids.push_back(v->childPid());
+        pump(5);
     }
+    pump(400);
+    double worst = 0, second = 0, total = 0;
+    for (auto& w : wins) {
+        const auto t0 = std::chrono::steady_clock::now();
+        w->closeTerminal();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        second = std::max(second, std::min(worst, ms));
+        worst = std::max(worst, ms);
+        total += ms;
+        CHECK(!w->get_visible());
+        pump(2);
+    }
+    CHECK(TerminalView::pendingReaps() == n);
+    int running = 0;
+    for (pid_t pid : pids) running += procState(pid) != 0;
+    const auto c0 = std::chrono::steady_clock::now();
+    CHECK(waitFor([&] { return TerminalView::pendingReaps() == 0; }, ltermWaitMs(5000, 12000)));
+    const double goneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+    int left = 0;
+    for (pid_t pid : pids) left += procState(pid) != 0;
+    CHECK(left == 0);
+    // The limits of the M3 tab-close check (second-worst close, the worst may reach twice it).
+    const double closeLimit = ltermTimingLimitMs(25.0, 75.0);
+    std::printf("window close (%s): %d closes, worst %.2f ms, total %.2f ms; %d still running right after, "
+                "all reaped %.0f ms later (limit %.0f ms for the 2nd worst %.2f ms)\n", ltermBuildLabel(), n, worst, total,
+                running, goneMs, closeLimit, second);
+    CHECK(second < closeLimit);
+    CHECK(worst < 2 * closeLimit);
+    wins.clear();
+    pump(100);
 }
 
-// M3 item 1d: deferred closes use tab ids (run under ASan: a stale pointer would show).
-static void testTabIds() {
+// Deferred closes: the close request twice is one close, and a close pending when the window
+// goes away does nothing (ASan).
+static void testDeferredClose() {
     ViewOptions o;
-    o.profile = "plain";  // M5: the default is amber now
+    o.profile = "amber";
     o.command = {"/bin/sh", "-c", "exec sleep 30"};
-    {   // The close button clicked twice: one close.
+    {
         TerminalWindow w(o);
         w.show();
-        for (int i = 0; i < 4; ++i) w.newTab(true);
+        w.start();
         pump(200);
-        TerminalView* v1 = w.view(1);
-        Gtk::Button* b = w.closeButton(v1);
-        CHECK(b && w.tabId(v1) != 0);
-        if (b) {
-            b->clicked();
-            b->clicked();
-        }
-        pump(100);
-        CHECK(w.tabCount() == 3);
-        CHECK(w.tabId(v1) == 0);
-        // A deferred close for a tab that is closed (and maybe replaced at the same address)
-        // before it runs: the new tab survives.
-        TerminalView* v = w.view(1);
-        w.closeButton(v)->clicked();  // deferred
-        w.closeTab(v);                // closed right away
-        TerminalView* nv = w.newTab(true);
-        const bool sameAddress = nv == v;
-        pump(100);
-        CHECK(w.tabCount() == 3);
-        CHECK(nv && w.tabId(nv) != 0);
-        // Close while a close is in progress: a handler that runs while the page goes away
-        // closes the same tab and another one.
-        TerminalView* a = w.view(0);
-        TerminalView* other = w.view(2);
-        a->signal_unmap().connect([&w, a, other] {
-            w.closeTab(a);      // already out of the window: nothing
-            w.closeTab(other);  // deferred until the first close is done
-        });
-        w.setCurrent(0);
-        pump(50);
-        w.closeTab(a);
-        CHECK(w.tabId(other) != 0);  // not yet
-        pump(100);
-        CHECK(w.tabCount() == 1);
-        CHECK(w.tabId(other) == 0);
-        std::printf("tab ids: double click -> 1 close, late close after reuse%s -> new tab kept, nested close ok\n",
-                    sameAddress ? " (same address)" : "");
-        // Reordered tabs: page numbers and views agree.
-        TerminalView* x = w.newTab(true);
-        TerminalView* y = w.newTab(true);
-        pump(100);
-        w.reorderForTest(y, 0);
-        CHECK(w.view(0) == y);
-        w.setCurrent(0);
-        pump(50);
-        CHECK(w.currentView() == y && y->windowVisible() && !x->windowVisible());
-        w.closeButton(y)->clicked();  // pending when the window goes away
+        w.requestClose();
+        w.requestClose();  // during the power-off: ignored
+        for (int i = 0; i < 100 && w.get_visible(); ++i) pump(20);
+        CHECK(!w.get_visible() && !w.hasView());
     }
-    pump(100);  // the idle close must not touch the destroyed window
+    {
+        TerminalWindow w(o);
+        w.show();
+        w.start();
+        pump(200);
+        w.requestClose();  // the power-off is running when the window is destroyed
+        pump(30);
+    }
+    pump(800);
     CHECK(waitFor([&] { return TerminalView::pendingReaps() == 0; }, ltermWaitMs(5000, 12000)));
 }
 
@@ -973,14 +924,14 @@ int main(int argc, char** argv) {
     testScaleChange("amber");
     testBezelPointer("auto");
     testBezelPointer("cpu");
-    testTabs();
+    testOneTerminal();
     testSearchView();
     testSearchBig();
     testSearchBar();
     testSettingsDialog();
     testCorruptSettings();
-    testTabClose();
-    testTabIds();
+    testWindowClose();
+    testDeferredClose();
     testGovernor("auto");
     testGovernor("cpu");
     testProbeDeferred("auto");

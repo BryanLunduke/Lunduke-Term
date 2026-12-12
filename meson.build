@@ -58,7 +58,7 @@ effects_lib = static_library('lterm-effects',
   'src/effects.cpp', 'src/thread_pool.cpp',
   'src/grid_painter.cpp', 'src/synthetic_frame.cpp', 'src/profiles.cpp',
   'src/font_resolve.cpp', 'src/effects_governor.cpp', 'src/custom_profiles.cpp',
-  'src/settings_load.cpp',
+  'src/settings_load.cpp', 'src/crt_animation.cpp',
   link_whole : cpu_effects_lib,
   dependencies : [pangocairo_dep, threads_dep, fontconfig_dep, glib_dep])
 
@@ -68,8 +68,13 @@ gl_lib = static_library('lterm-gl', 'src/gl_effects.cpp', 'src/gl_pipeline.cpp',
 vterm_lib = static_library('lterm-vterm', 'src/vterm_session.cpp', 'src/selection.cpp', 'src/search.cpp',
   link_with : effects_lib, dependencies : [gv_dep, util_dep, pangocairo_dep])
 
+# The GTK sources. The app, the GTK tests and the window benches all compile these (the
+# tests with their own sanitizer flags), so every target takes the same list and a new
+# source cannot be left out of one of them (the M5 benches once failed to link that way).
+gui_srcs = files('src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp')
+
 lterm_exe = executable('lunduke-terminal',
-  'src/main.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+  'src/main.cpp', 'src/cli.cpp', gui_srcs,
   link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep],
   install : true)
@@ -127,19 +132,19 @@ executable('lterm-m3-bench', 'tools/m3_bench.cpp',
   include_directories : inc,
   link_with : [vterm_lib, effects_lib],
   dependencies : [gv_dep, pangocairo_dep])
-executable('lterm-m3-close-bench', 'tools/m3_close_bench.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+executable('lterm-m3-close-bench', 'tools/m3_close_bench.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
-executable('lterm-m5-probe-bench', 'tools/m5_probe_bench.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+executable('lterm-m5-probe-bench', 'tools/m5_probe_bench.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
-executable('lterm-m5-idle-bench', 'tools/m5_idle_bench.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+executable('lterm-m5-idle-bench', 'tools/m5_idle_bench.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
-executable('lterm-m5-flood-bench', 'tools/m5_flood_bench.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+executable('lterm-m5-flood-bench', 'tools/m5_flood_bench.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
-executable('lterm-m5-throughput-bench', 'tools/m5_throughput_bench.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+executable('lterm-m5-throughput-bench', 'tools/m5_throughput_bench.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('effects', executable('effects_test', 'tests/effects_test.cpp',
@@ -189,19 +194,19 @@ test('search', executable('search_test', 'tests/search_test.cpp',
   include_directories : inc, link_with : [vterm_lib, effects_lib], dependencies : [gv_dep, pangocairo_dep]),
   timeout : 60, env : test_env)
 # GTK-level fixes; AddressSanitizer makes a use-after-free fail loudly. Skips without $DISPLAY.
-view_test_exe = executable('view_test', 'tests/view_test.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+view_test_exe = executable('view_test', 'tests/view_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep, dependency('x11')],
   cpp_args : ['-fsanitize=address', '-fno-omit-frame-pointer'], link_args : ['-fsanitize=address'])
 test('view', view_test_exe, env : view_env,
   timeout : 150, is_parallel : false)
 # M5 review fixes (output flood, input method, hidden tabs, ...). Skips without $DISPLAY.
-review_test_exe = executable('review_test', 'tests/review_test.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+review_test_exe = executable('review_test', 'tests/review_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('review', review_test_exe, env : view_env, timeout : 120, is_parallel : false)
 # M6 PR A: context menu, plain rendering, settings font size, custom profiles. Skips without $DISPLAY.
-ux_test_exe = executable('ux_test', 'tests/ux_test.cpp', 'src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp',
+ux_test_exe = executable('ux_test', 'tests/ux_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('ux', ux_test_exe, env : view_env, timeout : 120, is_parallel : false)
@@ -209,6 +214,9 @@ test('ux', ux_test_exe, env : view_env, timeout : 120, is_parallel : false)
 test('scrollback-default', find_program('sh'), args : [files('tests/scrollback_default_test.sh'), lterm_exe,
     get_option('b_sanitize') != 'none' ? '10000' : '3000'],  # size-settle bound, as ltermWaitMs(3000, 10000)
   env : view_env, timeout : 240, is_parallel : false)
+# G5/G6: -e one-string parsing, --geometry, --zoom and --tab/--window splitting.
+test('cli-args', executable('cli_args_test', 'tests/cli_args_test.cpp', 'src/cli.cpp',
+  include_directories : inc, dependencies : [gtkmm_dep]), env : test_env)
 # Perf step 1: --help, --version and an unknown option (exit 0, 0, 2). Needs no $DISPLAY.
 test('cli', find_program('sh'), args : [files('tests/cli_test.sh'), lterm_exe, meson.project_version()],
   env : test_env, timeout : 60)

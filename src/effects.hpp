@@ -94,6 +94,11 @@ bool isSoftwareRendererName(const std::string& glRenderer);
 bool softwareRenderingForced();
 // Auto -> Reduced on software rendering, Full otherwise; explicit choices are kept.
 EffectsQuality resolveEffectsQuality(EffectsQuality q, bool softwareRendering);
+// I10: one master slider. percent 100 returns p unchanged; lower values scale every effect
+// toward a flat, sharp, still tube (bloom, burn-in, curvature, flicker, noise, jitter, sync,
+// glowing line, RGB shift, ambient light and scanline depth). Colour, brightness and the bezel
+// stay as they are.
+EffectParams applyEffectsIntensity(const EffectParams& p, int percent);
 // The profile parameters for a resolved quality (Full returns p unchanged).
 EffectParams applyEffectsQuality(const EffectParams& p, EffectsQuality resolved);
 // HiDPI: scanline period and bloom radius times `scale` (radius capped at 64, the shader limit),

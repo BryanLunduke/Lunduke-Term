@@ -65,6 +65,12 @@ struct SettingsValues {
     int scrollbar = -1;  // -1 auto, 0 off, 1 on
     bool hasConfirmPaste = false;
     bool confirmPaste = true;
+    bool hasEffectsIntensity = false;
+    int effectsIntensity = 100;
+    bool hasCrtAnimation = false;
+    bool crtAnimation = true;
+    bool hasMenubar = false;
+    bool menubar = true;
     std::vector<std::string> warnings;
 };
 

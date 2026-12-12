@@ -31,7 +31,12 @@ for opt in --help -h; do
     has "$tmp/help.out" "--quit-after MS"
     has "$tmp/help.out" "milliseconds"
     has "$tmp/help.out" "--version"
-    has "$tmp/help.out" "Ctrl+Shift+T"
+    has "$tmp/help.out" "Ctrl+Shift+N"
+    has "$tmp/help.out" "--geometry"
+    has "$tmp/help.out" "--tab"
+    has "$tmp/help.out" "--hold"
+    has "$tmp/help.out" "--effects-intensity"
+    if grep -q "Ctrl+Shift+T" "$tmp/help.out"; then echo "help still lists the tab keys"; fail=1; fi
     has "$tmp/help.out" "F11"
     has "$tmp/help.out" "Ctrl+0"
     has "$tmp/help.out" "-x"
@@ -94,7 +99,19 @@ has "$tmp/sz.err" "WxH"
 expect "launcher flags then --list-profiles" 0 $?
 has "$tmp/flags.out" "plain"
 
-for opt in --cwd --workdir --working-directory -T --title; do
+# 1.1: the xfce4-terminal / gnome-terminal options (G6) are accepted.
+"$bin" --geometry 100x30+10+20 --geometry=90x25 --maximize --fullscreen -H --hold --zoom 1.5 --zoom=-2 \
+    --class Foo --role bar --class=Foo --role=bar --disable-server --show-menubar --hide-menubar \
+    --effects-intensity 50 --crt-animation --no-crt-animation \
+    --list-profiles > "$tmp/g6.out" 2> "$tmp/g6.err"
+expect "xfce4-terminal/gnome-terminal flags then --list-profiles" 0 $?
+has "$tmp/g6.out" "plain"
+if grep -q "unknown option" "$tmp/g6.err"; then echo "a G6 option was unknown:"; cat "$tmp/g6.err"; fail=1; fi
+"$bin" --geometry banana > /dev/null 2> "$tmp/geo.err"
+expect "--geometry banana" 2 $?
+has "$tmp/geo.err" "--geometry must be"
+
+for opt in --cwd --workdir --working-directory -T --title --geometry --zoom --class --role --command; do
     "$bin" $opt > "$tmp/miss.out" 2> "$tmp/miss.err"
     expect "$opt missing argument" 2 $?
     has "$tmp/miss.err" "requires an argument"
@@ -149,6 +166,21 @@ if [ -n "$DISPLAY_SAVED" ]; then
     launch "workdir" "$tmp/work" --workdir "$tmp/work" -e /bin/sh -c "pwd > '$tmp/marker'"
     launch "working-directory=" "$tmp/work" --working-directory="$tmp/work" \
         -e /bin/sh -c "pwd > '$tmp/marker'"
+    # G5: -e with one string is split like a shell would.
+    launch "e one string" "e1-ok" -e "/bin/sh -c 'printf e1-ok > $tmp/marker'"
+    launch "command=" "cmd-ok" --command="/bin/sh -c 'printf cmd-ok > $tmp/marker'"
+    launch "--" "dd-ok" -- /bin/sh -c "printf dd-ok > '$tmp/marker'"
+    launch "geometry" "geo-ok" --geometry 100x30+0+0 -e /bin/sh -c "printf geo-ok > '$tmp/marker'"
+    # --tab and --window open more windows (each its own process); both commands run.
+    rm -f "$tmp/tab1" "$tmp/tab2"
+    XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" XDG_CONFIG_HOME="$tmp/nocfg" HOME="$tmp/home" \
+        timeout -k 5 40 "$bin" --profile plain --renderer cpu --on-exit close --quit-after 20000 \
+        -e /bin/sh -c "printf 1 > '$tmp/tab1'" --tab -e /bin/sh -c "printf 2 > '$tmp/tab2'" > /dev/null 2>&1
+    rc=$?
+    n=0
+    while [ ! -s "$tmp/tab2" ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+    echo "--tab: exit $rc, first window ran: $([ -s "$tmp/tab1" ] && echo yes || echo no), second window ran: $([ -s "$tmp/tab2" ] && echo yes || echo no)"
+    [ "$rc" = 0 ] && [ -s "$tmp/tab1" ] && [ -s "$tmp/tab2" ] || fail=1
     unset DISPLAY WAYLAND_DISPLAY
 else
     echo "skip: exec/cwd checks (no DISPLAY)"

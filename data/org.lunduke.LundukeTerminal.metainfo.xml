@@ -31,6 +31,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0-4" date="2026-12-12">
+      <description>
+        <p>Each window now holds one terminal, with a menubar and a fuller right-click menu. A CRT warm-up plays when a window opens and a power-off when it closes. One effects intensity setting scales every CRT effect, and new monitor presets mimic the IBM 5151, IBM 5153 (CGA), DEC VT220, Commodore 1702 and Apple ][. Command-line options from xfce4-terminal and gnome-terminal work, -e accepts a quoted command line, and files and text can be dropped on the terminal.</p>
+      </description>
+    </release>
     <release version="1.1.0-3" date="2026-12-03">
       <description>
         <p>The application icon is now the CRT Monitor drawing, with sharp sizes from 16 to 256. The previous SVG was not recognized by the icon loader, so the menu and the window had no icon.</p>

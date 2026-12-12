@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: GPL-3.0-or-later
-.TH LUNDUKE-TERMINAL 1 "2026-11-12" "Lunduke Terminal @VERSION@" "User Commands"
+.TH LUNDUKE-TERMINAL 1 "2026-12-12" "Lunduke Terminal @VERSION@" "User Commands"
 .SH NAME
 lunduke-terminal \- retro CRT-style terminal emulator
 .SH SYNOPSIS
@@ -18,6 +18,13 @@ Thunar's "Open Terminal Here" and
 .B exo-open \-\-launch TerminalEmulator
 can all start it.
 .PP
+Each window holds one terminal; there are no tabs.
+The options that
+.BR xfce4-terminal (1)
+and
+.BR gnome-terminal (1)
+scripts use are accepted.
+.PP
 .B lunduke-terminal \-\-help
 lists every option and key.
 The options below are the ones
@@ -29,13 +36,19 @@ callers, Thunar and exo pass.
 Run
 .I COMMAND
 instead of the user's shell.
-Everything after
+A single argument that contains spaces or quotes, as in
+.BR "\-e \(dqhtop \-d 5\(dq" ,
+is split into words the way a shell would (an existing file name stays one word).
+Several words after
 .B \-e
-is the command and its arguments.
-Those arguments are passed to
+are the command and its arguments, passed to
 .BR execvp (3)
-and are not interpreted by a shell.
-This option must be last.
+without a shell.
+.B \-e
+takes the words up to the next
+.B \-\-tab
+or
+.BR \-\-window .
 .TP
 .BR \-x " " \fICOMMAND\fR " [" \fIARG\fR ...]
 .PD 0
@@ -47,6 +60,72 @@ Same as
 XFCE's helper runs
 .B %B \-x %s
 , which is this form.
+The rest of the line is the command.
+.TP
+.BR \-\- " " \fICOMMAND\fR " [" \fIARG\fR ...]
+Same as
+.BR \-x ,
+as in gnome-terminal.
+.TP
+.BR \-\-command= \fICMD\fR
+Run
+.I CMD
+given as one string and split like a shell would
+.RB ( \-\-command " " \fICMD\fR
+also works).
+.TP
+.B \-\-window
+.PD 0
+.TP
+.B \-\-tab
+.PD
+Start the options of another window.
+Options before the first of these apply to every window, except a command
+.RB ( \-e " or " \-\-command ),
+which opens a first window of its own:
+.B lunduke-terminal \-e top \-\-tab \-e htop
+opens two windows.
+Because each window holds one terminal,
+.B \-\-tab
+opens a new window too.
+.TP
+.BR \-\-geometry " " \fICOLS\fRx\fIROWS\fR[+\fIX\fR+\fIY\fR]
+Size of the terminal in character cells, and optionally the window position
+(X11 geometry; negative offsets count from the right or bottom edge).
+.TP
+.B \-\-maximize
+Open the window maximized.
+.TP
+.B \-\-fullscreen
+Open the window fullscreen.
+.TP
+.BR \-H ", " \-\-hold
+Keep the window open after the command exits (same as
+.BR "\-\-on\-exit hold" ).
+.TP
+.BR \-\-zoom " " \fIZ\fR
+Font zoom: a factor such as 1.5 (gnome-terminal) or a level from \-7 to 7
+(xfce4-terminal; each step is 1.2 times).
+.TP
+.BR \-\-class " " \fICLASS\fR
+.PD 0
+.TP
+.BR \-\-role " " \fIROLE\fR
+.PD
+Set the X11 WM_CLASS class and the window role.
+.TP
+.B \-\-disable\-server
+Accepted for compatibility; every window is its own process.
+.TP
+.BR \-\-show\-menubar ", " \-\-hide\-menubar
+Show or hide the menubar (Ctrl+Shift+M toggles it).
+.TP
+.BR \-\-effects\-intensity " " \fI0..100\fR
+Scale every CRT effect, from 0 (a flat screen) to 100 (the profile's full look).
+.TP
+.BR \-\-crt\-animation ", " \-\-no\-crt\-animation
+Play a CRT warm-up when a window opens and a power-off when it closes
+(on by default, off when GTK animations are turned off).
 .TP
 .BR \-T " " \fITITLE\fR
 .PD 0

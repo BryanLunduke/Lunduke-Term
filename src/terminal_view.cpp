@@ -79,7 +79,8 @@ bool mapKey(guint keyval, TermKey& out) {
 }
 }  // namespace
 TerminalView::TerminalView(const ViewOptions& opts)
-    : Gtk::Box(Gtk::ORIENTATION_VERTICAL), opts_(opts) {
+    // Horizontal: the scrollback bar sits at the right of the terminal (vertical put it under it).
+    : Gtk::Box(Gtk::ORIENTATION_HORIZONTAL), opts_(opts) {
     const Profile* p = findProfile(opts_.profile);
     if (!p) {
         std::fprintf(stderr, "lunduke-terminal: unknown profile '%s', using %s\n", opts_.profile.c_str(), kDefaultProfile);
@@ -92,7 +93,10 @@ TerminalView::TerminalView(const ViewOptions& opts)
     }
     effectsOn_ = opts_.effects < 0 ? profile_.effects : opts_.effects != 0;
     glFailed_ = opts_.renderer == "cpu";
-    session_.reset(new VtermSession(kDefaultRows, kDefaultCols));
+    // The profile's grid (or --geometry's): the command sees that size from its first line,
+    // before the widget gets an allocation (stty size in "-e" used to report 24 80).
+    session_.reset(new VtermSession(profile_.termRows > 0 ? profile_.termRows : kDefaultRows,
+                                    profile_.termCols > 0 ? profile_.termCols : kDefaultCols));
     session_->onTitle = [this] { signalTitle.emit(session_->title()); };
     session_->onBell = [this] { onBell(); };
     session_->onSyncHold = [this](bool held) { onSyncHold(held); };
@@ -163,14 +167,26 @@ TerminalView::TerminalView(const ViewOptions& opts)
     });
     signal_unrealize().connect([this] { disconnectAfterPaint(); }, false);
     area_.signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onDraw));
-    for (Gtk::MenuItem* m : {&menuCopy_, &menuPaste_}) menu_.append(*m);
-    menu_.append(*Gtk::manage(new Gtk::SeparatorMenuItem));
-    menu_.append(menuSettings_);
-    menu_.show_all();
-    menu_.attach_to_widget(*this);
-    menuCopy_.signal_activate().connect([this] { copyClipboard(); });
-    menuPaste_.signal_activate().connect([this] { pasteClipboard(false); });
-    menuSettings_.signal_activate().connect([this] { signalSettingsRequested.emit(); });
+    buildContextMenu();
+    // G14: drop files (their quoted paths are typed) or text.
+    const std::vector<Gtk::TargetEntry> targets{Gtk::TargetEntry("text/uri-list"), Gtk::TargetEntry("UTF8_STRING"),
+                                                Gtk::TargetEntry("text/plain;charset=utf-8"), Gtk::TargetEntry("text/plain"),
+                                                Gtk::TargetEntry("STRING")};
+    for (Gtk::Widget* w : {static_cast<Gtk::Widget*>(&area_), static_cast<Gtk::Widget*>(&gl_)}) {
+        w->drag_dest_set(targets, Gtk::DEST_DEFAULT_ALL, Gdk::ACTION_COPY | Gdk::ACTION_MOVE | Gdk::ACTION_LINK);
+        w->signal_drag_data_received().connect(
+            [this](const Glib::RefPtr<Gdk::DragContext>& ctx, int, int, const Gtk::SelectionData& data, guint, guint time) {
+                std::vector<std::string> uris;
+                std::string text;
+                if (data.get_target() == "text/uri-list") {
+                    for (const auto& u : data.get_uris()) uris.push_back(u);
+                } else {
+                    text = data.get_text();
+                }
+                onDrop(uris, text);
+                ctx->drag_finish(!uris.empty() || !text.empty(), false, time);
+            });
+    }
     gl_.set_required_version(3, 3);
     gl_.set_has_alpha(false);
     gl_.set_has_depth_buffer(false);
@@ -448,7 +464,8 @@ void TerminalView::applyProfile() {
     if (!pick.monospace)
         std::fprintf(stderr, "lunduke-terminal: font '%s' is not monospaced\n", pick.family.c_str());
     autoFontPx_ = pick.px;
-    const int base = opts_.fontPx > 0 ? opts_.fontPx : pick.px;
+    int base = opts_.fontPx > 0 ? opts_.fontPx : pick.px;
+    if (opts_.fontScale > 0 && opts_.fontScale != 1.0) base = std::max(4, static_cast<int>(std::lround(base * opts_.fontScale)));
     const int px = zoomedFontPx(base, zoomPx_);
     fontPxInUse_ = px;
     // The same cell box defaultWindowSize used, so a 4:3 window (or a tight one) holds the
@@ -488,6 +505,7 @@ void TerminalView::setProfile(const std::string& id) {
     updateContent();
     requestFrame();
     updateAnimation();
+    signalStateChanged.emit();
 }
 
 void TerminalView::setEffects(bool on) {
@@ -499,6 +517,43 @@ void TerminalView::setEffects(bool on) {
     updateContent();
     requestFrame();
     updateAnimation();
+    signalStateChanged.emit();
+}
+
+void TerminalView::setEffectsIntensity(int percent) {
+    percent = std::clamp(percent, 0, 100);
+    if (percent == opts_.effectsIntensity) return;
+    opts_.effectsIntensity = percent;
+    updateQuality();
+    if (w_ > 0) layoutGrid();
+    fullRepaint_ = contentDirty_ = effectsSourceStale_ = true;
+    updateContent();
+    requestFrame();
+    updateAnimation();
+    signalStateChanged.emit();
+}
+
+Gtk::Widget& TerminalView::drawWidget() {
+    return mode_ == Mode::Gl ? static_cast<Gtk::Widget&>(gl_) : static_cast<Gtk::Widget&>(area_);
+}
+
+void TerminalView::glassRect(int& x, int& y, int& w, int& h) const {
+    const int s = std::max(1, scale_);
+    x = y = 0;
+    w = lw_;
+    h = lh_;
+    if (frameActive() && w_ > 0 && h_ > 0) {
+        const FrameGeometry g = frameGeometry(fx_, w_, h_);
+        const int inset = static_cast<int>(std::lround(g.inset / s));
+        x = y = inset;
+        w = std::max(0, lw_ - 2 * inset);
+        h = std::max(0, lh_ - 2 * inset);
+    }
+}
+
+Rgb TerminalView::phosphorColor() const {
+    if (effectsOn_ && profile_.fx.chromaColor < 0.5f) return profile_.fx.fontColor;
+    return Rgb{profile_.fg.r / 255.0f, profile_.fg.g / 255.0f, profile_.fg.b / 255.0f};
 }
 
 void TerminalView::chooseMode() {
@@ -951,7 +1006,8 @@ void TerminalView::updateQuality() {
                 (mode_ == Mode::Gl && isSoftwareRendererName(glRenderer_));
     const EffectsQuality q =
         qualityDemoted_ ? EffectsQuality::Static : resolveEffectsQuality(opts_.effectsQuality, software_);
-    const EffectParams fx = scaleEffectParams(applyEffectsQuality(profile_.fx, q), scale_);
+    const EffectParams fx =
+        scaleEffectParams(applyEffectsQuality(applyEffectsIntensity(profile_.fx, opts_.effectsIntensity), q), scale_);
     const bool changed = q != quality_ || !sameEffectParams(fx, fx_);
     quality_ = q;
     fx_ = fx;
@@ -1342,8 +1398,13 @@ void TerminalView::pasteClipboard(bool primary) {
         ->request_text([this, alive](const Glib::ustring& t) {
             if (alive.expired()) return;  // the view was destroyed while the request was pending
             if (t.empty() || holding_ || exited_) return;
-            const std::string text = t.raw();
-            if (pasteNeedsConfirm(text, session_->bracketedPaste(), opts_.confirmPaste)) {
+            pasteText(t.raw(), true);
+        });
+}
+
+void TerminalView::pasteText(const std::string& text, bool confirm) {
+            if (text.empty() || holding_ || exited_) return;
+            if (confirm && pasteNeedsConfirm(text, session_->bracketedPaste(), opts_.confirmPaste)) {
                 Gtk::Window* top = dynamic_cast<Gtk::Window*>(get_toplevel());
                 const bool sudo = pasteNeedsConfirm(text, true, true);
                 Gtk::MessageDialog dlg(*top, sudo ? "This paste contains sudo." : "This paste is more than one line.",
@@ -1366,7 +1427,6 @@ void TerminalView::pasteClipboard(bool primary) {
             snapToBottom();
             session_->paste(text);
             ensureWriteWatch();
-        });
 }
 
 void TerminalView::testButton(bool press, int button, double x, double y, guint state) {
@@ -1462,10 +1522,147 @@ bool TerminalView::onButtonPress(GdkEventButton* ev) {
     return false;
 }
 
-void TerminalView::showContextMenu(GdkEventButton* ev) {
+void TerminalView::buildContextMenu() {
+    auto sep = [this] { menu_.append(*Gtk::manage(new Gtk::SeparatorMenuItem)); };
+    for (Gtk::MenuItem* m : {&menuCopy_, &menuPaste_, &menuSelectAll_}) menu_.append(*m);
+    sep();
+    menu_.append(menuNewWindow_);
+    menu_.append(menuFind_);
+    sep();
+    menuProfile_.set_submenu(menuProfiles_);
+    menuIntensityItem_.set_submenu(menuIntensity_);
+    for (Gtk::MenuItem* m : {&menuProfile_, static_cast<Gtk::MenuItem*>(&menuEffects_), &menuIntensityItem_}) menu_.append(*m);
+    sep();
+    for (Gtk::MenuItem* m : {&menuZoomIn_, &menuZoomOut_, &menuZoomReset_}) menu_.append(*m);
+    sep();
+    menu_.append(menuFullscreen_);
+    menu_.append(menuMenubar_);
+    sep();
+    menu_.append(menuSettings_);
+    menu_.show_all();
+    menu_.attach_to_widget(*this);
+    menuCopy_.signal_activate().connect([this] { copyClipboard(); });
+    menuPaste_.signal_activate().connect([this] { pasteClipboard(false); });
+    menuSelectAll_.signal_activate().connect([this] { selectAll(); });
+    menuNewWindow_.signal_activate().connect([this] { signalNewWindowRequested.emit(); });
+    menuFind_.signal_activate().connect([this] { signalFindRequested.emit(); });
+    menuEffects_.signal_toggled().connect([this] {
+        if (!menuSyncing_ && menuEffects_.get_active() != effectsOn_) setEffects(menuEffects_.get_active());
+    });
+    menuZoomIn_.signal_activate().connect([this] { zoomFont(1); });
+    menuZoomOut_.signal_activate().connect([this] { zoomFont(-1); });
+    menuZoomReset_.signal_activate().connect([this] { resetFontZoom(); });
+    menuFullscreen_.signal_toggled().connect([this] {
+        if (!menuSyncing_) signalFullscreenRequested.emit();
+    });
+    menuMenubar_.signal_toggled().connect([this] {
+        if (!menuSyncing_) signalMenubarRequested.emit(menuMenubar_.get_active());
+    });
+    menuSettings_.signal_activate().connect([this] { signalSettingsRequested.emit(); });
+}
+
+void TerminalView::prepareContextMenu() {
+    menuSyncing_ = true;
     menuCopy_.set_sensitive(sel_.hasText(*session_));  // Copy needs a selection (no text built)
     menuPaste_.set_sensitive(!holding_ && !exited_);
+    menuEffects_.set_active(effectsOn_);
+    menuIntensityItem_.set_sensitive(effectsOn_);
+    menuFullscreen_.set_active(isFullscreen && isFullscreen());
+    menuMenubar_.set_active(!isMenubarShown || isMenubarShown());
+    fillProfileMenu(menuProfiles_, profile_.id, [this](const std::string& id) { setProfile(id); });
+    fillIntensityMenu(menuIntensity_, opts_.effectsIntensity, [this](int pct) { setEffectsIntensity(pct); });
+    menuSyncing_ = false;
+}
+
+void TerminalView::showContextMenu(GdkEventButton* ev) {
+    prepareContextMenu();
     menu_.popup_at_pointer(reinterpret_cast<GdkEvent*>(ev));
+}
+
+void fillProfileMenu(Gtk::Menu& menu, const std::string& currentId, const std::function<void(const std::string&)>& pick) {
+    // Managed items: removing one from the menu destroys it.
+    for (Gtk::Widget* c : menu.get_children()) menu.remove(*c);
+    Gtk::RadioMenuItem::Group group;
+    auto add = [&](const Profile& p) {
+        auto* i = Gtk::manage(new Gtk::RadioMenuItem(group, p.label));
+        i->set_active(p.id == currentId);
+        const std::string id = p.id;
+        i->signal_toggled().connect([i, id, pick] {
+            if (i->get_active()) pick(id);
+        });
+        menu.append(*i);
+    };
+    for (const auto& p : builtinProfiles()) add(p);
+    if (!customProfiles().empty()) menu.append(*Gtk::manage(new Gtk::SeparatorMenuItem));
+    for (const auto& p : customProfiles()) add(p);
+    menu.show_all();
+}
+
+void fillIntensityMenu(Gtk::Menu& menu, int currentPct, const std::function<void(int)>& pick) {
+    // Managed items: removing one from the menu destroys it.
+    for (Gtk::Widget* c : menu.get_children()) menu.remove(*c);
+    Gtk::RadioMenuItem::Group group;
+    for (int pct : {25, 50, 75, 100}) {
+        auto* i = Gtk::manage(new Gtk::RadioMenuItem(group, std::to_string(pct) + " %"));
+        i->set_active(pct == currentPct);
+        i->signal_toggled().connect([i, pct, pick] {
+            if (i->get_active()) pick(pct);
+        });
+        menu.append(*i);
+    }
+    if (currentPct != 25 && currentPct != 50 && currentPct != 75 && currentPct != 100) {
+        auto* i = Gtk::manage(new Gtk::RadioMenuItem(group, std::to_string(currentPct) + " % (Preferences)"));
+        i->set_active(true);
+        i->set_sensitive(false);
+        menu.append(*i);
+    }
+    menu.show_all();
+}
+
+std::string droppedUrisText(const std::vector<std::string>& uris) {
+    std::string out;
+    for (const auto& u : uris) {
+        std::string piece;
+        if (u.compare(0, 7, "file://") == 0) {
+            try {
+                piece = Glib::shell_quote(Glib::filename_from_uri(u));
+            } catch (const Glib::Error&) {
+                piece = Glib::shell_quote(u);
+            }
+        } else {
+            piece = u;
+        }
+        if (piece.empty()) continue;
+        out += piece;
+        out += ' ';
+    }
+    return out;
+}
+
+void TerminalView::onDrop(const std::vector<std::string>& uris, const std::string& text) {
+    if (!uris.empty()) {
+        const std::string t = droppedUrisText(uris);
+        if (!t.empty()) pasteText(t, false);  // paths on one line: nothing to confirm
+    } else if (!text.empty()) {
+        pasteText(text, true);
+    }
+    grabTerminalFocus();
+}
+
+bool TerminalView::hasSelection() const { return sel_.active() && sel_.hasText(*session_); }
+
+void TerminalView::selectAll() {
+    const long first = session_->firstLine(), last = session_->endLine() - 1;
+    if (last < first) return;
+    sel_.begin(*session_, SelPos{first, 0}, SelectMode::Line);
+    sel_.extend(*session_, SelPos{last, std::max(0, session_->cols() - 1)});
+    selSnapshot_ = sel_.text(*session_);
+    selLinesBase_ = sel_.start().line;
+    selLines_.clear();
+    for (long l = sel_.start().line; l <= sel_.end().line; ++l) selLines_.push_back(sel_.text(*session_, l, l));
+    if (!selSnapshot_.empty()) Gtk::Clipboard::get(GDK_SELECTION_PRIMARY)->set_text(selSnapshot_);
+    else sel_.clear();
+    selectionChanged();
 }
 
 bool TerminalView::onButtonRelease(GdkEventButton* ev) {
