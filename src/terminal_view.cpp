@@ -79,7 +79,8 @@ bool mapKey(guint keyval, TermKey& out) {
 }
 }  // namespace
 TerminalView::TerminalView(const ViewOptions& opts)
-    : Gtk::Box(Gtk::ORIENTATION_VERTICAL), opts_(opts) {
+    // Horizontal: the scrollback bar sits at the right of the terminal (vertical put it under it).
+    : Gtk::Box(Gtk::ORIENTATION_HORIZONTAL), opts_(opts) {
     const Profile* p = findProfile(opts_.profile);
     if (!p) {
         std::fprintf(stderr, "lunduke-terminal: unknown profile '%s', using %s\n", opts_.profile.c_str(), kDefaultProfile);
@@ -92,7 +93,10 @@ TerminalView::TerminalView(const ViewOptions& opts)
     }
     effectsOn_ = opts_.effects < 0 ? profile_.effects : opts_.effects != 0;
     glFailed_ = opts_.renderer == "cpu";
-    session_.reset(new VtermSession(kDefaultRows, kDefaultCols));
+    // The profile's grid (or --geometry's): the command sees that size from its first line,
+    // before the widget gets an allocation (stty size in "-e" used to report 24 80).
+    session_.reset(new VtermSession(profile_.termRows > 0 ? profile_.termRows : kDefaultRows,
+                                    profile_.termCols > 0 ? profile_.termCols : kDefaultCols));
     session_->onTitle = [this] { signalTitle.emit(session_->title()); };
     session_->onBell = [this] { onBell(); };
     session_->onSyncHold = [this](bool held) { onSyncHold(held); };
