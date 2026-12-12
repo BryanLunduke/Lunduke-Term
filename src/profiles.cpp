@@ -426,7 +426,9 @@ std::vector<Profile> makeProfiles() {
         p.fx.frame = true;
         p.fx.frameColor = hex(0xc9c2b0);
         p.fx.frameShininess = 0.3f;
-        p.palette = kCga;  // true CGA, dark blue included
+        // The CGA colours, with the darkest (blue #0000aa) lifted just enough to read through
+        // the glow; the same palette as ibm-dos.
+        p.palette = legibleColourPalette(kCga);
         p.fg = Color8{0xaa, 0xaa, 0xaa};
         p.cursor = p.fg;
         p.minFgGrey = 0.0f;
@@ -485,7 +487,7 @@ std::vector<Profile> makeProfiles() {
         p.fx.frame = true;
         p.fx.frameColor = hex(0xa89b86);
         p.fx.frameShininess = 0.3f;
-        p.palette = kC64;
+        p.palette = legibleColourPalette(kC64);
         p.fg = Color8{0x78, 0x69, 0xc4};
         p.bg = Color8{0x40, 0x31, 0x8d};
         p.cursor = p.fg;

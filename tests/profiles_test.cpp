@@ -130,7 +130,8 @@ int main() {
         for (const auto& p : all) {
             if (p.id == "plain" || p.id == "green" || p.id == "green-scanlines" || p.id == "ibm-3278" ||
                 p.id.rfind("pixel-", 0) == 0 || p.id == "modern" ||  // M5 font profiles: amber's palette
-                p.id == "ibm-5151" || p.id == "dec-vt220" || p.id == "apple-ii")  // 1.1 mono monitor presets
+                p.id == "ibm-5151" || p.id == "dec-vt220" || p.id == "apple-ii" ||  // 1.1 mono monitor presets
+                p.id == "ibm-5153")  // the CGA monitor: ibm-dos's CGA palette
                 continue;
             std::string key;
             for (const auto& c : p.palette) key += std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + ";";
