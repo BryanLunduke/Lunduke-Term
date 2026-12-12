@@ -61,18 +61,18 @@ int main(int argc, char** argv) {
         parseEffectsQuality("static", o.effectsQuality);
         o.command = {"/bin/sh", "-c", "printf '$ '; exec sleep 600"};
         const int tabs = std::max(1, std::atoi(argv[4]));
-        TerminalWindow w(o);
-        w.settingsFile = "/dev/null";
-        w.set_default_size(1280, 800);
-        w.show();
+        // 1.1: one terminal per window ("tabs" is the number of windows in this process).
+        std::vector<std::unique_ptr<TerminalWindow>> wins;
         std::vector<TerminalView*> views;
-        for (int i = 0; i < tabs; ++i) views.push_back(w.newTab(i == 0));
         for (int i = 0; i < tabs; ++i) {
-            w.setCurrent(i);
+            wins.push_back(std::make_unique<TerminalWindow>(o));
+            wins.back()->settingsFile = "/dev/null";
+            wins.back()->set_default_size(1280, 800);
+            wins.back()->show();
+            views.push_back(wins.back()->start());
             run(1500);
         }
-        w.setCurrent(0);
-        run(6000);  // past any free-when-hidden delay
+        run(6000);
         size_t tex = 0;
         for (TerminalView* v : views) tex += v->memory().textureBytes;
         std::printf("rss %s %s %d tabs: %s; VmRSS %ld kB, VmHWM %ld kB, threads %ld, our GL textures %.1f MB (all tabs)\n",
@@ -95,10 +95,10 @@ int main(int argc, char** argv) {
     w.settingsFile = "/dev/null";
     w.set_default_size(1024, 640);
     w.show();
-    TerminalView* v = w.newTab(true);
-    if (mode == "tabs") w.newTab();
+    TerminalView* v = w.start();
     run(1500);
-    if (mode == "tabs") w.setCurrent(std::string(argv[3]) == "hidden" ? 1 : 0);
+    // "tabs hidden": the window is covered (1.1 has no tabs; this is what the window tells it).
+    if (mode == "tabs" && std::string(argv[3]) == "hidden") v->setWindowVisible(false);
     if (mode == "blink") v->setWindowActive(true);  // no window manager on Xvfb: say "focused"
     run(1500);
     std::printf("%s %s %s%s%s: %s, window visible %d, active %d\n", mode.c_str(), argv[2], argv[3],

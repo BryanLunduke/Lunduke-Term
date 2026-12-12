@@ -11,6 +11,7 @@
 
 #include <gtkmm.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -60,9 +61,24 @@ struct ViewOptions {
     // -1: on unless the profile is a 4:3 CRT (a bar beside the tube changes the
     // screen). 0 off, 1 on.
     int scrollbar = -1;
-    // M2 item 5: bezel / RGB shift overrides of the profile (see profiles.hpp).
+    // M2 item 5: bezel / RGB shift overrides of the profile (see profiles.hpp). --geometry sets
+    // tube.gridCols/gridRows.
     TubeOverrides tube;
+    // I10: every CRT effect scaled by this (0-100 %, applyEffectsIntensity).
+    int effectsIntensity = 100;
+    // I2: warm-up when the window opens, power-off when it closes (effects on only).
+    bool crtAnimation = true;
+    bool menubar = true;      // the window's menubar (View > Show Menubar)
+    double fontScale = 1.0;   // --zoom: multiplies the font size (and the window)
 };
+
+// The Profile submenu (built-ins, then custom profiles; the current one checked) and the
+// Effects Intensity submenu (25/50/75/100 %), shared by the menubar and the right-click menu.
+void fillProfileMenu(Gtk::Menu& menu, const std::string& currentId, const std::function<void(const std::string&)>& pick);
+void fillIntensityMenu(Gtk::Menu& menu, int currentPct, const std::function<void(int)>& pick);
+// G14: what a drop pastes. Files (text/uri-list) become shell-quoted paths separated by spaces,
+// with a trailing space; other URIs are pasted as they are.
+std::string droppedUrisText(const std::vector<std::string>& uris);
 
 // Frame statistics (ms), kept for --stats and the benchmarks in docs/.
 struct ViewStats {
@@ -106,6 +122,15 @@ public:
     void setWindowVisible(bool visible);
     void setEffects(bool on);
     bool effectsOn() const { return effectsOn_; }
+    void setEffectsIntensity(int percent);  // 0..100
+    int effectsIntensity() const { return opts_.effectsIntensity; }
+    void setCrtAnimation(bool on) { opts_.crtAnimation = on; }
+    const EffectParams& effectParams() const { return fx_; }  // in use (quality, intensity, scale)
+    // The glass in logical px relative to drawWidget() (inside the bezel when there is one).
+    void glassRect(int& x, int& y, int& w, int& h) const;
+    Gtk::Widget& drawWidget();
+    Rgb phosphorColor() const;  // the tube's text colour (the profile's fg without effects)
+    sigc::signal<void> signalStateChanged;  // effects, profile or intensity changed (menus follow)
     void setProfile(const std::string& id);
     const Profile& profile() const { return profile_; }
     std::string backendName() const;
@@ -153,6 +178,12 @@ public:
     std::string selectionText() const { return sel_.text(*session_); }
     void copyClipboard();
     void pasteClipboard(bool primary);
+    void selectAll();
+    bool hasSelection() const;
+    // Text from the clipboard or a drop: snaps to the bottom, asks first like a paste when
+    // confirm is set, then sends it (bracketed when the program asked).
+    void pasteText(const std::string& text, bool confirm);
+    void dropForTest(const std::vector<std::string>& uris, const std::string& text) { onDrop(uris, text); }
     bool scrollbarVisible() const { return scrollbar_.get_visible(); }
     void setScrollbar(int mode);
 
@@ -166,9 +197,16 @@ public:
     int searchIndex() const { return matchIndex_; }  // -1: none
     const std::vector<SearchMatch>& searchMatches() const { return matches_; }
     sigc::signal<void> signalSearchChanged;  // matches or the current match changed
-    // M6 item 1: right-click menu (Copy, Paste, Settings). Shift+right-click opens it while an
-    // application reports the mouse. "Settings" asks the window to show its dialog.
+    // M6 item 1: right-click menu. Shift+right-click opens it while an application reports the
+    // mouse. The window answers the requests (settings dialog, new window, search bar,
+    // fullscreen, menubar).
     sigc::signal<void> signalSettingsRequested;
+    sigc::signal<void> signalNewWindowRequested;
+    sigc::signal<void> signalFindRequested;
+    sigc::signal<void> signalFullscreenRequested;
+    sigc::signal<void, bool> signalMenubarRequested;
+    std::function<bool()> isMenubarShown, isFullscreen;  // set by the window (menu check marks)
+    void popupContextMenuForTest() { prepareContextMenu(); }
     // The user checked "don't ask again" on the paste dialog.
     sigc::signal<void> signalPasteConfirmOff;
     void setConfirmPaste(bool ask) { opts_.confirmPaste = ask; }
@@ -176,6 +214,12 @@ public:
     Gtk::MenuItem& contextCopy() { return menuCopy_; }
     Gtk::MenuItem& contextPaste() { return menuPaste_; }
     Gtk::MenuItem& contextSettings() { return menuSettings_; }
+    Gtk::MenuItem& contextSelectAll() { return menuSelectAll_; }
+    Gtk::MenuItem& contextNewWindow() { return menuNewWindow_; }
+    Gtk::CheckMenuItem& contextEffects() { return menuEffects_; }
+    Gtk::CheckMenuItem& contextMenubar() { return menuMenubar_; }
+    Gtk::Menu& contextProfiles() { return menuProfiles_; }
+    Gtk::Menu& contextIntensity() { return menuIntensity_; }
     // M3: the search runs on a cache (SearchIndex) that is built in <= 4 ms idle slices; a query
     // typed before the cache is complete is pending (searchPending(), count 0) and finishes from
     // the idle worker. prepareSearch() starts building it ahead (the search bar opened).
@@ -304,8 +348,17 @@ private:
     Gtk::DrawingArea area_;
     Gtk::GLArea gl_;
     Gtk::Menu menu_;
-    Gtk::MenuItem menuCopy_{"_Copy", true}, menuPaste_{"_Paste", true}, menuSettings_{"_Settings", true};
+    Gtk::MenuItem menuCopy_{"_Copy", true}, menuPaste_{"_Paste", true}, menuSettings_{"_Preferences...", true};
+    Gtk::MenuItem menuSelectAll_{"Select _All", true}, menuNewWindow_{"_New Window", true}, menuFind_{"_Find...", true};
+    Gtk::MenuItem menuProfile_{"P_rofile", true}, menuIntensityItem_{"Effects _Intensity", true};
+    Gtk::MenuItem menuZoomIn_{"Zoom _In", true}, menuZoomOut_{"Zoom _Out", true}, menuZoomReset_{"_Normal Size", true};
+    Gtk::CheckMenuItem menuEffects_{"CRT _Effects", true}, menuFullscreen_{"F_ullscreen", true}, menuMenubar_{"Show _Menubar", true};
+    Gtk::Menu menuProfiles_, menuIntensity_;
+    bool menuSyncing_ = false;
+    void buildContextMenu();
+    void prepareContextMenu();
     void showContextMenu(GdkEventButton* ev);
+    void onDrop(const std::vector<std::string>& uris, const std::string& text);
     Mode mode_ = Mode::Plain;
     bool effectsOn_ = false;
     bool glFailed_ = false;

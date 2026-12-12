@@ -26,12 +26,15 @@
 // Keys: Ctrl+Shift+T new tab, Ctrl+Shift+W close tab, Ctrl+PgUp/PgDn switch tabs,
 // Ctrl+Shift+F search the scrollback, Ctrl+Shift+S settings, F11 fullscreen,
 // Ctrl+=/Ctrl++/Ctrl+- font zoom (per tab, not saved), Ctrl+0 zoom reset.
+#include "cli.hpp"
 #include "custom_profiles.hpp"
 #include "settings_load.hpp"
 #include "terminal_window.hpp"
 
 #include <gtkmm.h>
 
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <malloc.h>
 #include <cstdlib>
@@ -174,19 +177,22 @@ void loadSettings(lterm::ViewOptions& o) {
     if (s.hasRgbShift) o.tube.rgbShift = s.rgbShift;
     if (s.hasScrollbar) o.scrollbar = s.scrollbar;
     if (s.hasConfirmPaste) o.confirmPaste = s.confirmPaste;
+    if (s.hasEffectsIntensity) o.effectsIntensity = s.effectsIntensity;
+    if (s.hasCrtAnimation) o.crtAnimation = s.crtAnimation;
+    if (s.hasMenubar) o.menubar = s.menubar;
 }
 
 // An option as a separate argument (`--name value`) or, for a long option, `--name=value`.
 // 1 = matched and *value set, 0 = not this option, -1 = this option, argument missing
 // (a message was printed).
-int takeOpt(const std::string& a, const char* name, int& i, int argc, char** argv, std::string& value) {
+int takeOpt(const std::string& a, const char* name, size_t& i, const std::vector<std::string>& args, std::string& value) {
     const std::string n = name;
     if (a == n) {
-        if (i + 1 >= argc) {
+        if (i + 1 >= args.size()) {
             std::fprintf(stderr, "lunduke-terminal: %s requires an argument\nTry 'lunduke-terminal --help'.\n", name);
             return -1;
         }
-        value = argv[++i];
+        value = args[++i];
         return 1;
     }
     if (n.compare(0, 2, "--") != 0) return 0;
@@ -199,15 +205,15 @@ int takeOpt(const std::string& a, const char* name, int& i, int argc, char** arg
 }
 
 // First match wins, so the longer directory option is listed before --workdir.
-int takeDir(const std::string& a, int& i, int argc, char** argv, std::string& value) {
-    if (int t = takeOpt(a, "--working-directory", i, argc, argv, value)) return t;
-    if (int t = takeOpt(a, "--workdir", i, argc, argv, value)) return t;
-    return takeOpt(a, "--cwd", i, argc, argv, value);
+int takeDir(const std::string& a, size_t& i, const std::vector<std::string>& args, std::string& value) {
+    if (int t = takeOpt(a, "--working-directory", i, args, value)) return t;
+    if (int t = takeOpt(a, "--workdir", i, args, value)) return t;
+    return takeOpt(a, "--cwd", i, args, value);
 }
 
-int takeTitle(const std::string& a, int& i, int argc, char** argv, std::string& value) {
-    if (int t = takeOpt(a, "--title", i, argc, argv, value)) return t;
-    return takeOpt(a, "-T", i, argc, argv, value);
+int takeTitle(const std::string& a, size_t& i, const std::vector<std::string>& args, std::string& value) {
+    if (int t = takeOpt(a, "--title", i, args, value)) return t;
+    return takeOpt(a, "-T", i, args, value);
 }
 
 // `--size 80x24`, `--size=80x24` and `80X24`.
@@ -220,121 +226,148 @@ bool parseWindowSize(const std::string& s, int& w, int& h) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    // --help / --version before anything reads settings or profiles (their warnings would be noise).
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "-e" || a == "-x" || a == "--execute") break;  // the rest belongs to the command
-        if (a == "-h" || a == "--help") {
-            std::fputs(kUsage, stdout);
-            return 0;
-        }
-        if (a == "--version") {
-            std::printf("lunduke-terminal %s\n", LTERM_VERSION);
-            return 0;
-        }
-    }
+namespace {
+
+struct Launch {
     lterm::ViewOptions opts;
-    {
-        // M6 item 4: custom profiles (profiles/*.ini next to settings.ini) before the settings and
-        // --profile pick one; a corrupt file is skipped with a message.
-        std::vector<std::string> warnings;
-        lterm::reloadCustomProfiles(&warnings);
-        for (const auto& w : warnings) std::fprintf(stderr, "lunduke-terminal: profile %s\n", w.c_str());
-    }
-    loadSettings(opts);
-    int w = 0, h = 0, quitAfter = 0;
+    int w = 0, h = 0, quitAfter = 0, statsEvery = 0;
     bool sizeSet = false;
-    int statsEvery = 0;  // --stats-every: seconds between memory lines (M4 item 4)
     std::string title = "Lunduke Terminal";  // -T/--title (x-terminal-emulator interface)
+    lterm::Geometry geometry;
+    bool hasGeometry = false, maximize = false, fullscreen = false;
+    std::string wmClass, role;
+};
+
+// 0: go on, otherwise the exit status (an error message was printed, or --list-profiles ran).
+int parseArgs(const std::vector<std::string>& args, Launch& L) {
+    lterm::ViewOptions& opts = L.opts;
     std::string optArg;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
         if (a == "--no-effects") opts.effects = 0;
         else if (a == "--effects") opts.effects = 1;
-        else if (int taken = takeOpt(a, "--profile", i, argc, argv, optArg)) {
+        else if (int taken = takeOpt(a, "--profile", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.profile = optArg;
-        }
-        else if (int taken = takeOpt(a, "--renderer", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--renderer", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.renderer = optArg;
-        } else if (int taken = takeOpt(a, "--threads", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--threads", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.threads = std::atoi(optArg.c_str());
-        } else if (int taken = takeOpt(a, "--effects-fps", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--effects-fps", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.effectsFps = std::atoi(optArg.c_str());
-        } else if (int taken = takeOpt(a, "--max-fps", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--max-fps", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.maxFps = std::atoi(optArg.c_str());
         } else if (a == "--no-pause-unfocused") opts.pauseWhenUnfocused = false;
-        else if (int taken = takeOpt(a, "--effects-quality", i, argc, argv, optArg)) {
+        else if (int taken = takeOpt(a, "--effects-quality", i, args, optArg)) {
             if (taken < 0) return 2;
             if (!parseEffectsQuality(optArg, opts.effectsQuality)) {
                 std::fprintf(stderr, "lunduke-terminal: --effects-quality must be auto, full, reduced or static\n");
                 return 2;
             }
-        } else if (int taken = takeOpt(a, "--cpu-budget", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--effects-intensity", i, args, optArg)) {
+            if (taken < 0) return 2;
+            char* end = nullptr;
+            const long v = std::strtol(optArg.c_str(), &end, 10);
+            if (optArg.empty() || *end != '\0' || v < 0 || v > 100) {
+                std::fprintf(stderr, "lunduke-terminal: --effects-intensity must be 0 to 100\n");
+                return 2;
+            }
+            opts.effectsIntensity = static_cast<int>(v);
+        } else if (a == "--crt-animation") opts.crtAnimation = true;
+        else if (a == "--no-crt-animation") opts.crtAnimation = false;
+        else if (int taken = takeOpt(a, "--cpu-budget", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.cpuBudget = std::atof(optArg.c_str()) / 100.0;
-        } else if (int taken = takeOpt(a, "--font", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--font", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.fontFamily = optArg;
-        } else if (int taken = takeOpt(a, "--font-px", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--font-px", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.fontPx = std::atoi(optArg.c_str());
-        } else if (int taken = takeOpt(a, "--size", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--zoom", i, args, optArg)) {
             if (taken < 0) return 2;
-            if (!parseWindowSize(optArg, w, h)) {
+            if (!lterm::parseZoom(optArg, opts.fontScale)) {
+                std::fprintf(stderr, "lunduke-terminal: --zoom must be a level from -7 to 7 or a factor such as 1.5\n");
+                return 2;
+            }
+        } else if (int taken = takeOpt(a, "--size", i, args, optArg)) {
+            if (taken < 0) return 2;
+            if (!parseWindowSize(optArg, L.w, L.h)) {
                 std::fprintf(stderr, "lunduke-terminal: --size must be WxH (for example 80x24)\n");
                 return 2;
             }
-            sizeSet = true;
-        } else if (int taken = takeOpt(a, "--quit-after", i, argc, argv, optArg)) {
+            L.sizeSet = true;
+        } else if (int taken = takeOpt(a, "--geometry", i, args, optArg)) {
             if (taken < 0) return 2;
-            quitAfter = std::atoi(optArg.c_str());
+            if (!lterm::parseGeometry(optArg, L.geometry)) {
+                std::fprintf(stderr, "lunduke-terminal: --geometry must be COLSxROWS[+X+Y] (for example 100x30+0+0)\n");
+                return 2;
+            }
+            L.hasGeometry = true;
+            if (L.geometry.cols > 0) {
+                opts.tube.gridCols = L.geometry.cols;
+                opts.tube.gridRows = L.geometry.rows;
+            }
+        } else if (a == "--maximize") L.maximize = true;
+        else if (a == "--fullscreen") L.fullscreen = true;
+        else if (int taken = takeOpt(a, "--class", i, args, optArg)) {
+            if (taken < 0) return 2;
+            L.wmClass = optArg;
+        } else if (int taken = takeOpt(a, "--role", i, args, optArg)) {
+            if (taken < 0) return 2;
+            L.role = optArg;
+        } else if (a == "--disable-server" || a == "--standalone") {
+            // There is no server: every window is its own process.
+        } else if (a == "--show-menubar") opts.menubar = true;
+        else if (a == "--hide-menubar") opts.menubar = false;
+        else if (int taken = takeOpt(a, "--quit-after", i, args, optArg)) {
+            if (taken < 0) return 2;
+            L.quitAfter = std::atoi(optArg.c_str());
         } else if (a == "--stats") opts.stats = true;
-        else if (int taken = takeOpt(a, "--stats-every", i, argc, argv, optArg)) {
+        else if (int taken = takeOpt(a, "--stats-every", i, args, optArg)) {
             if (taken < 0) return 2;
-            statsEvery = std::atoi(optArg.c_str());
-        } else if (int taken = takeOpt(a, "--scrollback", i, argc, argv, optArg)) {
+            L.statsEvery = std::atoi(optArg.c_str());
+        } else if (int taken = takeOpt(a, "--scrollback", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.scrollbackLines = std::strtoll(optArg.c_str(), nullptr, 10);
         } else if (a == "--login") opts.loginShell = true;
-        else if (int taken = takeDir(a, i, argc, argv, optArg)) {
+        else if (int taken = takeDir(a, i, args, optArg)) {
             if (taken < 0) return 2;
             opts.cwd = optArg;
-        } else if (int taken = takeTitle(a, i, argc, argv, optArg)) {
+        } else if (int taken = takeTitle(a, i, args, optArg)) {
             if (taken < 0) return 2;
-            title = optArg;
-        } else if (int taken = takeOpt(a, "--on-exit", i, argc, argv, optArg)) {
+            L.title = optArg;
+        } else if (int taken = takeOpt(a, "--on-exit", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.onExit = optArg;
-        } else if (a == "--hold") opts.onExit = "hold";
-        else if (int taken = takeOpt(a, "--bell", i, argc, argv, optArg)) {
+        } else if (a == "--hold" || a == "-H") opts.onExit = "hold";
+        else if (int taken = takeOpt(a, "--bell", i, args, optArg)) {
             if (taken < 0) return 2;
             parseBell(opts, optArg);
-        } else if (int taken = takeOpt(a, "--cursor-shape", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--cursor-shape", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.cursorShape = optArg;
         } else if (a == "--cursor-blink") opts.cursorBlink = true;
         else if (a == "--no-cursor-blink") opts.cursorBlink = false;
         else if (a == "--frame") opts.tube.frame = 1;
         else if (a == "--no-frame") opts.tube.frame = 0;
-        else if (int taken = takeOpt(a, "--frame-size", i, argc, argv, optArg)) {
+        else if (int taken = takeOpt(a, "--frame-size", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.tube.frameSize = static_cast<float>(std::atof(optArg.c_str()));
-        } else if (int taken = takeOpt(a, "--frame-color", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--frame-color", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.tube.frameColor = optArg;
-        } else if (int taken = takeOpt(a, "--frame-shininess", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--frame-shininess", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.tube.frameShininess = static_cast<float>(std::atof(optArg.c_str()));
-        } else if (int taken = takeOpt(a, "--rgb-shift", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--rgb-shift", i, args, optArg)) {
             if (taken < 0) return 2;
             opts.tube.rgbShift = static_cast<float>(std::atof(optArg.c_str()));
-        } else if (int taken = takeOpt(a, "--scrollbar", i, argc, argv, optArg)) {
+        } else if (int taken = takeOpt(a, "--scrollbar", i, args, optArg)) {
             if (taken < 0) return 2;
             if (optArg == "auto") opts.scrollbar = -1;
             else if (optArg == "on") opts.scrollbar = 1;
@@ -343,15 +376,32 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "lunduke-terminal: --scrollbar must be auto, on or off\n");
                 return 2;
             }
-        }
-        else if (a == "--list-profiles") {
+        } else if (a == "--list-profiles") {
             std::fputs(lterm::profileListText().c_str(), stdout);
-            return 0;
-        } else if (a == "-e" || a == "-x" || a == "--execute") {
-            for (++i; i < argc; ++i) opts.command.push_back(argv[i]);
+            return -1;
+        } else if (int taken = takeOpt(a, "--command", i, args, optArg)) {
+            // xfce4-terminal / gnome-terminal: one string, parsed like a shell would.
+            if (taken < 0) return 2;
+            std::vector<std::string> one{optArg};
+            if (optArg.find_first_of(" \t\n'\"\\") == std::string::npos) opts.command = one;
+            else {
+                try {
+                    opts.command.clear();
+                    for (const auto& w : Glib::shell_parse_argv(optArg)) opts.command.push_back(w);
+                } catch (const Glib::Error& e) {
+                    std::fprintf(stderr, "lunduke-terminal: --command: %s\n", e.what().c_str());
+                    return 2;
+                }
+            }
+        } else if (a == "-e") {
+            std::vector<std::string> cmd;
+            for (++i; i < args.size(); ++i) cmd.push_back(args[i]);
+            opts.command = lterm::commandFromExecArgs(cmd);
+        } else if (a == "-x" || a == "--execute" || a == "--") {
+            opts.command.clear();
+            for (++i; i < args.size(); ++i) opts.command.push_back(args[i]);
         } else {
-            std::fprintf(stderr, "lunduke-terminal: unknown option %s\nTry 'lunduke-terminal --help'.\n",
-                         a.c_str());
+            std::fprintf(stderr, "lunduke-terminal: unknown option %s\nTry 'lunduke-terminal --help'.\n", a.c_str());
             return 2;
         }
     }
@@ -367,49 +417,124 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "lunduke-terminal: --cursor-shape must be block, underline or bar\n");
         return 2;
     }
+    if (opts.command.empty() && !args.empty() &&
+        (args.back() == "-e" || args.back() == "-x" || args.back() == "--execute")) {
+        std::fprintf(stderr, "lunduke-terminal: %s requires a command\n", args.back().c_str());
+        return 2;
+    }
+    return 0;
+}
+
+// --tab / --window after the first: one more lunduke-terminal process each.
+void spawnWindow(const std::vector<std::string>& args) {
+    std::string self = "lunduke-terminal";
+    if (gchar* exe = g_file_read_link("/proc/self/exe", nullptr)) {
+        self = exe;
+        g_free(exe);
+    }
+    std::vector<gchar*> argv{const_cast<gchar*>(self.c_str())};
+    for (const auto& a : args) argv.push_back(const_cast<gchar*>(a.c_str()));
+    argv.push_back(nullptr);
+    GError* err = nullptr;
+    if (!g_spawn_async(nullptr, argv.data(), nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &err) && err) {
+        std::fprintf(stderr, "lunduke-terminal: new window: %s\n", err->message);
+        g_error_free(err);
+    }
+}
+
+void placeWindow(Gtk::Window& win, const lterm::Geometry& g, int w, int h) {
+    if (!g.hasPosition) return;
+    int sw = 0, sh = 0;
+    if (auto display = Gdk::Display::get_default()) {
+        auto mon = display->get_primary_monitor();
+        if (!mon && display->get_n_monitors() > 0) mon = display->get_monitor(0);
+        if (mon) {
+            Gdk::Rectangle r;
+            mon->get_geometry(r);
+            sw = r.get_x() + r.get_width();
+            sh = r.get_y() + r.get_height();
+        }
+    }
+    // X geometry: a negative offset is from the right or bottom edge to the window's edge.
+    const int x = g.xNegative ? std::max(0, sw - w - g.x) : g.x;
+    const int y = g.yNegative ? std::max(0, sh - h - g.y) : g.y;
+    win.move(x, y);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    // --help / --version before anything reads settings or profiles (their warnings would be noise).
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "-e" || a == "-x" || a == "--execute" || a == "--") break;  // the rest belongs to the command
+        if (a == "-h" || a == "--help") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        }
+        if (a == "--version") {
+            std::printf("lunduke-terminal %s\n", LTERM_VERSION);
+            return 0;
+        }
+    }
+    {
+        // M6 item 4: custom profiles (profiles/*.ini next to settings.ini) before the settings and
+        // --profile pick one; a corrupt file is skipped with a message.
+        std::vector<std::string> warnings;
+        lterm::reloadCustomProfiles(&warnings);
+        for (const auto& w : warnings) std::fprintf(stderr, "lunduke-terminal: profile %s\n", w.c_str());
+    }
+    const std::vector<std::string> all(argv + 1, argv + argc);
+    const std::vector<std::vector<std::string>> windows = lterm::splitWindows(all);
+    Launch L;
+    loadSettings(L.opts);
+    // Every window's options are checked before any window opens.
+    for (size_t n = 0; n < windows.size(); ++n) {
+        Launch check;
+        check.opts = L.opts;
+        const int rc = parseArgs(windows[n], n == 0 ? L : check);
+        if (rc < 0) return 0;  // --list-profiles
+        if (rc > 0) return rc;
+    }
+    for (size_t n = 1; n < windows.size(); ++n) spawnWindow(windows[n]);
     int gargc = 1;
     auto app = Gtk::Application::create(gargc, argv, "org.lunduke.LundukeTerminal", Gio::APPLICATION_NON_UNIQUE);
     Gtk::Window::set_default_icon_name("org.lunduke.LundukeTerminal");  // data/icons (meson install)
-    lterm::TerminalWindow win(opts, title);
+    if (!L.wmClass.empty()) gdk_set_program_class(L.wmClass.c_str());
+    lterm::TerminalWindow win(L.opts, L.title);
+    if (!L.role.empty()) win.set_role(L.role);
     // First launch only. A --size wins. A window manager that restores a previous size paints
     // over this default; nothing here writes a geometry back, so a saved size is not reset.
-    if (!sizeSet) {
-        const lterm::WindowSize s = lterm::defaultWindowSize(opts);
-        w = s.width;
-        h = s.height;
+    if (!L.sizeSet) {
+        const lterm::WindowSize s = lterm::defaultWindowSize(L.opts);
+        L.w = s.width;
+        L.h = s.height + win.menubarHeight();
     }
-    win.set_default_size(w, h);
+    win.set_default_size(L.w, L.h);
+    if (L.hasGeometry) placeWindow(win, L.geometry, L.w, L.h);
+    if (L.maximize) win.maximize();
+    if (L.fullscreen) win.fullscreen();
     win.show();
-    if (!win.newTab(true)) return 1;
+    if (!win.start()) return 1;
+    const int quitAfter = L.quitAfter;
     if (quitAfter > 0) Glib::signal_timeout().connect_once([&] { win.hide(); }, quitAfter);
-    if (statsEvery > 0) {
-        // M4 item 4: memory accounting every N s on stdout (heap from glibc, the rest from the views).
+    if (L.statsEvery > 0) {
+        // M4 item 4: memory accounting every N s on stdout (heap from glibc, the rest from the view).
         const gint64 t0 = g_get_monotonic_time();
         Glib::signal_timeout().connect_seconds([&win, t0] {
             const struct mallinfo2 mi = mallinfo2();
             lterm::ViewMemory sum;
-            for (int i = 0; i < win.tabCount(); ++i)
-                if (lterm::TerminalView* v = win.view(i)) {
-                    const lterm::ViewMemory m = v->memory();
-                    sum.scrollbackLines += m.scrollbackLines;
-                    sum.scrollbackBytes += m.scrollbackBytes;
-                    sum.glyphs += m.glyphs;
-                    sum.glyphBytes += m.glyphBytes;
-                    sum.textures += m.textures;
-                    sum.textureBytes += m.textureBytes;
-                    sum.surfaceBytes += m.surfaceBytes;
-                    sum.statSamples += m.statSamples;
-                }
+            if (lterm::TerminalView* v = win.view()) sum = v->memory();
             std::printf("stats-mem t=%.0f tabs=%d heap-arena=%zu heap-mmap=%zu heap-mmap-n=%zu heap-inuse=%zu "
                         "heap-free=%zu heap-releasable=%zu sb-lines=%zu sb-bytes=%zu glyphs=%zu glyph-bytes=%zu "
                         "textures=%d texture-bytes=%zu surface-bytes=%zu stat-samples=%zu\n",
-                        (g_get_monotonic_time() - t0) / 1e6, win.tabCount(), mi.arena, mi.hblkhd, mi.hblks,
+                        (g_get_monotonic_time() - t0) / 1e6, win.hasView() ? 1 : 0, mi.arena, mi.hblkhd, mi.hblks,
                         mi.uordblks + mi.hblkhd, mi.fordblks, mi.keepcost, sum.scrollbackLines, sum.scrollbackBytes,
                         sum.glyphs, sum.glyphBytes, sum.textures, sum.textureBytes, sum.surfaceBytes,
                         sum.statSamples);
             std::fflush(stdout);
             return true;
-        }, static_cast<unsigned>(statsEvery));
+        }, static_cast<unsigned>(L.statsEvery));
     }
     return app->run(win);
 }

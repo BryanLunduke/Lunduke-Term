@@ -255,7 +255,8 @@ static void testBlinkTimeout() {
     std::printf("blink: stopped after the timeout, restarted by a key\n");
 }
 
-// ---- item 7: hidden tabs do not paint ----
+// ---- item 7: a hidden window does not paint ----
+// (1.1 has no tabs; the window tells its terminal when it is iconified or fully covered.)
 static void testHiddenTab() {
     ViewOptions o;
     o.profile = "plain";
@@ -264,21 +265,21 @@ static void testHiddenTab() {
     w.settingsFile = "/dev/null";
     w.set_default_size(480, 320);
     w.show();
-    TerminalView* busy = w.newTab(true);
-    TerminalView* idle = w.newTab();
-    CHECK(busy && idle);
-    if (!busy || !idle) return;
-    w.setCurrent(1);
-    pump(500);
+    TerminalView* busy = w.start();
+    CHECK(busy);
+    if (!busy) return;
+    pump(300);
+    busy->setWindowVisible(false);
+    pump(200);
     CHECK(!busy->windowVisible());
     const long f0 = busy->stats().contentFrames, h0 = busy->stats().framesHidden;
     pump(1000);
     CHECK(busy->stats().contentFrames == f0);  // M4: ~30 frames per second while hidden
     CHECK(busy->stats().framesHidden > h0);
-    w.setCurrent(0);
+    busy->setWindowVisible(true);
     CHECK(waitFor([&] { return busy->stats().contentFrames > f0; }, ltermWaitMs(1000, 4000)));
     CHECK(screenText(busy->shownGrid()).find("busy line") != std::string::npos);
-    std::printf("hidden tab: %ld frame requests skipped in 1 s, 0 painted\n", busy->stats().framesHidden - h0);
+    std::printf("hidden window: %ld frame requests skipped in 1 s, 0 painted\n", busy->stats().framesHidden - h0);
 }
 
 // ---- PR #6 review N4: a second close request keeps the open question ----
@@ -290,32 +291,29 @@ static void testConfirmKeepsFirst() {
     w.settingsFile = "/dev/null";
     w.set_default_size(480, 320);
     w.show();
-    TerminalView* a = w.newTab(true);
-    TerminalView* b = w.newTab(true);
-    CHECK(a && b);
-    if (!a || !b) return;
+    TerminalView* a = w.start();
+    CHECK(a);
+    if (!a) return;
     pump(500);
     a->session().sendBytes("sleep 30\n", 9);
-    b->session().sendBytes("cat\n", 4);
-    CHECK(waitFor([&] { return a->foregroundJob() == "sleep" && b->foregroundJob() == "cat"; },
-                  ltermWaitMs(3000, 10000)));
-    w.requestCloseTab(a);  // "Close this tab? "sleep" is still running."
+    CHECK(waitFor([&] { return a->foregroundJob() == "sleep"; }, ltermWaitMs(3000, 10000)));
+    w.requestClose();  // "Close this window? "sleep" is still running."
     pump(100);
     Gtk::MessageDialog* first = w.confirmDialog();
     CHECK(first != nullptr && first->get_visible());
     if (!first) return;
     const std::string q1 = first->property_text().get_value();
-    w.requestCloseTab(b);  // a second request while the first is open
+    GdkEventKey e = keyEv(GDK_KEY_W, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+    w.handleKey(&e);  // a second request while the first is open
     pump(100);
     Gtk::MessageDialog* now = w.confirmDialog();
     const std::string q2 = now ? now->property_text().get_value() : "";
     CHECK(now == first && q2 == q1 && q2.find("sleep") != std::string::npos);
     if (now) now->response(Gtk::RESPONSE_ACCEPT);  // answers the first question
     pump(200);
-    CHECK(w.tabCount() == 1 && w.view(0) == b);  // the sleep tab closed, the cat tab kept
+    CHECK(!w.hasView() && !w.get_visible());
     CHECK(w.confirmDialog() == nullptr);
-    std::printf("confirm: second request kept \"%s\"; accept closed %s tab\n", q2.c_str(),
-                (w.tabCount() == 1 && w.view(0) == b) ? "the first (sleep)" : "the WRONG");
+    std::printf("confirm: second request kept \"%s\"; accept closed the window\n", q2.c_str());
 }
 
 // ---- item 9: confirm closing a running job ----
@@ -323,49 +321,51 @@ static void testConfirmClose() {
     ViewOptions o;
     o.profile = "plain";
     o.command = {"/bin/sh", "-i"};
+    std::vector<std::string> asked;
+    bool answer = false;
+    auto hook = [&](const std::string& q) {
+        asked.push_back(q);
+        return answer;
+    };
+    {   // An idle shell closes without a question.
+        TerminalWindow idle(o);
+        idle.settingsFile = "/dev/null";
+        idle.confirmHook = hook;
+        idle.show();
+        CHECK(idle.start());
+        pump(500);
+        CHECK(idle.runningJobs().empty());
+        idle.requestClose();
+        CHECK(!idle.hasView() && asked.empty());
+    }
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.set_default_size(480, 320);
     w.show();
-    TerminalView* busy = w.newTab(true);
-    TerminalView* idle = w.newTab();
-    CHECK(busy && idle);
-    if (!busy || !idle) return;
-    std::vector<std::string> asked;
-    bool answer = false;
-    w.confirmHook = [&](const std::string& q) {
-        asked.push_back(q);
-        return answer;
-    };
+    TerminalView* busy = w.start();
+    CHECK(busy);
+    if (!busy) return;
+    w.confirmHook = hook;
     pump(500);
-    CHECK(busy->foregroundJob().empty() && idle->foregroundJob().empty());  // shells at a prompt
     const std::string cmd = "sleep 30\n";
     busy->session().sendBytes(cmd.data(), cmd.size());
     CHECK(waitFor([&] { return busy->foregroundJob() == "sleep"; }, ltermWaitMs(3000, 10000)));
     CHECK(w.runningJobs() == "sleep");
-    // An idle shell closes without a question.
-    w.requestCloseTab(idle);
-    CHECK(w.tabCount() == 1 && asked.empty());
-    // Ctrl+Shift+W on the busy tab asks; "Cancel" keeps it.
-    w.setCurrent(0);
+    // Ctrl+Shift+W asks; "Cancel" keeps it.
     GdkEventKey e = keyEv(GDK_KEY_W, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
     CHECK(w.handleKey(&e));
     pump(100);
-    CHECK(asked.size() == 1 && w.tabCount() == 1);
+    CHECK(asked.size() == 1 && w.hasView());
     CHECK(!asked.empty() && asked.back().find("sleep") != std::string::npos);
-    // The tab's close button (deferred to an idle) asks too.
-    if (Gtk::Button* b = w.closeButton(busy)) b->clicked();
-    pump(200);
-    CHECK(asked.size() == 2 && w.tabCount() == 1);
     // The window's close button too.
     CHECK(w.deleteEventForTest() == true);  // kept
-    CHECK(asked.size() == 3);
+    CHECK(asked.size() == 2);
     answer = true;
     CHECK(w.deleteEventForTest() == false);  // confirmed: GTK may destroy it
-    // "Close Tab" closes it.
-    w.requestCloseTab(busy);
+    // File > Close Window closes it.
+    w.requestClose();
     pump(200);
-    CHECK(asked.size() == 5 && w.tabCount() == 0);
+    CHECK(asked.size() == 4 && !w.hasView());
     CHECK(waitFor([&] { return TerminalView::pendingReaps() == 0; }, ltermWaitMs(5000, 12000)));
     std::printf("confirm close: asked %zu times (\"%s\")\n", asked.size(), asked.empty() ? "" : asked.front().c_str());
 }
@@ -417,7 +417,7 @@ static void testScrollbackSettingsSlip() {
     w.settingsFile = "/dev/null";
     w.set_default_size(640, 400);
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     CHECK(v != nullptr);
     if (!v) return;
     CHECK(waitFor([&] { return v->session().scrollbackSize() >= 1000; }, ltermWaitMs(15000, 40000)));
@@ -460,7 +460,7 @@ static void testScrollbackMax() {
     w.settingsFile = "/dev/null";
     w.set_default_size(640, 400);
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(300);
     CHECK(v != nullptr);
     if (!v) return;
@@ -634,7 +634,7 @@ static void testDeadKeyChord() {
                 scr.find("03 71 78") != std::string::npos ? "03 71 78" : scr.substr(0, 80).c_str());
 }
 
-// ---- item 3: hidden tabs free their effects buffers ----
+// ---- item 3: a hidden window frees its effects buffers ----
 static void testHiddenFrees(const char* renderer) {
     ViewOptions o;
     o.profile = "amber";
@@ -646,27 +646,25 @@ static void testHiddenFrees(const char* renderer) {
     w.settingsFile = "/dev/null";
     w.set_default_size(480, 320);
     w.show();
-    TerminalView* a = w.newTab(true);
-    TerminalView* b = w.newTab();
-    CHECK(a && b);
-    if (!a || !b) return;
-    w.setCurrent(0);
+    TerminalView* a = w.start();
+    CHECK(a);
+    if (!a) return;
     CHECK(waitFor([&] { return screenText(a->shownGrid()).find("tab ready") != std::string::npos; },
                   ltermWaitMs(3000, 10000)));
     pump(300);
     const bool gl = a->memory().textureBytes > 0;
     const size_t tex0 = a->memory().textureBytes;
-    w.setCurrent(1);
+    a->setWindowVisible(false);
     pump(200);
-    w.setCurrent(0);  // back within the delay: nothing freed
+    a->setWindowVisible(true);  // back within the delay: nothing freed
     pump(700);
     CHECK(a->stats().effectsFreed == 0);
-    w.setCurrent(1);
+    a->setWindowVisible(false);
     CHECK(waitFor([&] { return a->stats().effectsFreed == 1; }, ltermWaitMs(2000, 6000)));
     if (gl) CHECK(a->memory().textures == 1 && a->memory().textureBytes < tex0);  // the noise texture stays
     const size_t hiddenTex = a->memory().textureBytes;
     const long f0 = a->stats().contentFrames;
-    w.setCurrent(0);
+    a->setWindowVisible(true);
     CHECK(waitFor([&] { return a->stats().contentFrames > f0; }, ltermWaitMs(2000, 6000)));
     pump(300);
     if (gl) CHECK(a->memory().textureBytes == tex0);
@@ -701,7 +699,7 @@ static void testDefaultProfile() {
     TerminalWindow w(o);
     w.settingsFile = "/dev/null";
     w.show();
-    TerminalView* v = w.newTab(true);
+    TerminalView* v = w.start();
     pump(300);
     CHECK(v && v->profile().id == "amber" && v->effectsOn());
     GdkEventKey e = keyEv(GDK_KEY_S, GDK_CONTROL_MASK | GDK_SHIFT_MASK);

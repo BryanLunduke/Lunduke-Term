@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terminal_window.hpp"
 
+#include "crt_animation.hpp"
 #include "custom_profiles.hpp"
 #include "grid_painter.hpp"
 
@@ -16,6 +17,10 @@
 #include <cstdio>
 #include <set>
 #include <sys/wait.h>
+
+#ifndef LTERM_VERSION
+#define LTERM_VERSION "unknown"
+#endif
 
 namespace lterm {
 
@@ -60,6 +65,8 @@ bool saveSettings(const ViewOptions& o, const std::string& path, std::string* er
         if (o.scrollbar < 0) drop("scrollbar");
         else kf.set_string(g, "scrollbar", o.scrollbar > 0 ? "on" : "off");
         kf.set_boolean(g, "confirm-paste", o.confirmPaste);
+        kf.set_integer(g, "effects-intensity", o.effectsIntensity);
+        kf.set_boolean(g, "crt-animation", o.crtAnimation);
         const std::string dir = Glib::path_get_dirname(path);
         if (g_mkdir_with_parents(dir.c_str(), 0700) != 0) {
             if (error) *error = "cannot create " + dir;
@@ -180,6 +187,7 @@ WindowSize defaultWindowSize(const ViewOptions& opts) {
     const bool effectsOn = opts.effects < 0 ? profile.effects : opts.effects != 0;
     const FontPick pick = resolveViewFont(profile, opts.fontFamily);
     int px = opts.fontPx > 0 ? opts.fontPx : pick.px;
+    if (opts.fontScale > 0 && opts.fontScale != 1.0) px = std::max(4, static_cast<int>(std::lround(px * opts.fontScale)));
     // Scale 1: set_default_size is in logical pixels. The view asks for the same grid at its
     // own GDK scale, so the rows and columns do not change on a HiDPI monitor.
     return launchGrid(profile, pick.family, px, effectsOn, 1).window;
@@ -192,12 +200,8 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     settingsFile = settingsPath();
     set_title(baseTitle_);
     add_events(Gdk::VISIBILITY_NOTIFY_MASK | Gdk::STRUCTURE_MASK);
-    nb_.set_scrollable(true);
-    nb_.set_show_border(false);
-    nb_.set_can_focus(false);
-    nb_.set_show_tabs(false);
-    nb_.set_hexpand(true);
-    nb_.set_vexpand(true);
+    // F10 opens a menubar in GTK by default; terminal programs (mc, htop) need it.
+    if (auto s = Gtk::Settings::get_default()) s->property_gtk_menu_bar_accel() = "";
 
     // Search bar (Ctrl+Shift+F): Enter = older match, Shift+Enter = newer, Escape closes.
     entry_.set_placeholder_text("Search scrollback");
@@ -244,21 +248,27 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     });
     closeSearch_.signal_clicked().connect(sigc::mem_fun(*this, &TerminalWindow::hideSearch));
 
-    vbox_.pack_start(nb_, true, true);
+    buildMenubar();
+    menubar_.set_no_show_all(true);
+    if (opts_.menubar) menubar_.show();
+    // The CRT animation layer: drawn over the glass only while an animation runs, and never
+    // takes input.
+    animArea_.set_no_show_all(true);
+    animArea_.set_hexpand(true);
+    animArea_.set_vexpand(true);
+    animArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onAnimDraw));
+    overlay_.add_overlay(animArea_);
+    overlay_.set_overlay_pass_through(animArea_, true);
+    overlay_.set_hexpand(true);
+    overlay_.set_vexpand(true);
+    vbox_.pack_start(menubar_, false, false);
+    vbox_.pack_start(overlay_, true, true);
     vbox_.pack_start(searchBox_, false, false);
     add(vbox_);
 
-    nb_.signal_switch_page().connect([this](Gtk::Widget*, guint num) {
-        // The search follows the shown tab.
-        for (auto& t : tabs_)
-            if (nb_.page_num(*t->view) != static_cast<int>(num)) t->view->clearSearch();
-        // Deferred: the page is not current yet. mem_fun: dropped if the window goes first.
-        Glib::signal_idle().connect_once(sigc::mem_fun(*this, &TerminalWindow::afterSwitch));
-    });
     signal_key_press_event().connect(sigc::mem_fun(*this, &TerminalWindow::handleKey), false);
 
-    // Pause the effects animation when the window is inactive, iconified or fully covered, and in
-    // every tab that is not shown.
+    // Pause the effects animation when the window is inactive, iconified or fully covered.
     property_is_active().signal_changed().connect([this] {
         updateVisibility();
         if (is_active()) set_urgency_hint(false);
@@ -267,6 +277,7 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
         iconified_ = (e->new_window_state & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN)) != 0;
         fullscreen_ = (e->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
         updateVisibility();
+        syncMenus();
         return false;
     });
     signal_visibility_notify_event().connect([this](GdkEventVisibility* e) {
@@ -277,6 +288,10 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     signal_map_event().connect([this](GdkEventAny*) {
         mapped_ = true;
         updateVisibility();
+        if (!warmedUp_) {
+            warmedUp_ = true;
+            if (animationWanted()) startAnimation(Anim::WarmUp);
+        }
         return false;
     });
     signal_unmap_event().connect([this](GdkEventAny*) {
@@ -285,198 +300,117 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
         return false;
     });
     vbox_.show();
-    nb_.show();
+    overlay_.show();
 }
 
 TerminalWindow::~TerminalWindow() {
     closing_ = true;
-    trimConn_.disconnect();
+    animTimer_.disconnect();
     settings_.reset();
-    // Views first (they hang up their shells), while the notebook still exists.
-    while (!tabs_.empty()) {
-        std::unique_ptr<Tab> dead = std::move(tabs_.back());
-        tabs_.pop_back();
-        nb_.remove_page(*dead->view);
+    if (view_) {
+        overlay_.remove();
+        view_.reset();  // hangs up the shell
     }
 }
 
-int TerminalWindow::indexOf(const TerminalView* v) const {
-    for (int i = 0; i < tabCount(); ++i)
-        if (tabs_[i]->view.get() == v) return i;
-    return -1;
-}
-
-// Notebook page -> tab. Tabs are reorderable, so the page number is not the index in tabs_
-// (M2 mixed the two up after a drag). A page being removed is no longer in tabs_.
-TerminalWindow::Tab* TerminalWindow::tabAtPage(int page) const {
-    const Gtk::Widget* w = page >= 0 ? nb_.get_nth_page(page) : nullptr;
-    if (!w) return nullptr;
-    for (const auto& t : tabs_)
-        if (t->view.get() == w) return t.get();
-    return nullptr;
-}
-
-TerminalView* TerminalWindow::view(int page) {
-    Tab* t = tabAtPage(page);
-    return t ? t->view.get() : nullptr;
-}
-
-TerminalView* TerminalWindow::currentView() { return view(nb_.get_current_page()); }
-
-TerminalWindow::Tab* TerminalWindow::tabById(unsigned long id) const {
-    for (const auto& t : tabs_)
-        if (t->id == id) return t.get();
-    return nullptr;
-}
-
-unsigned long TerminalWindow::tabId(const TerminalView* v) const {
-    const int i = indexOf(v);
-    return i < 0 ? 0 : tabs_[i]->id;
-}
-
-static long rssKb() {
-    long pages = 0, resident = 0;
-    if (FILE* f = std::fopen("/proc/self/statm", "r")) {
-        if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
-        std::fclose(f);
-    }
-    return resident * (sysconf(_SC_PAGESIZE) / 1024);
-}
-
-void TerminalWindow::scheduleTrim() {
-    // Debounced: a burst of closes gives one trim. malloc_trim walks the arenas (a few ms).
-    trimConn_.disconnect();
-    trimConn_ = Glib::signal_timeout().connect(
-        [this] {
-            const long before = rssKb();
-#if defined(__GLIBC__)
-            malloc_trim(0);
-#endif
-            lastTrimKb_ = before - rssKb();
-            ++trims_;
-            return false;
-        },
-        trimDelayMs);
-}
-
-void TerminalWindow::closeTabLater(unsigned long id) {
-    // mem_fun on the window (a sigc::trackable): the idle callback is dropped if the window
-    // goes first. The id, not the view pointer: a closed tab's address may be reused by a new
-    // tab before the idle callback runs.
-    Glib::signal_idle().connect_once(sigc::bind(sigc::mem_fun(*this, &TerminalWindow::closeTabById), id));
-}
-
-void TerminalWindow::closeTabById(unsigned long id) {
-    if (Tab* t = tabById(id)) closeTab(t->view.get());
-}
-
-TerminalView* TerminalWindow::newTab(bool first) {
-    ViewOptions o = opts_;
-    if (!first) {
-        o.command.clear();  // later tabs run the shell
-        // ... in the directory of the current tab's shell, like other terminals.
-        if (TerminalView* cur = currentView()) {
-            const pid_t pid = cur->childPid();
-            if (pid > 0) {
-                gchar* cwd = g_file_read_link(("/proc/" + std::to_string(pid) + "/cwd").c_str(), nullptr);
-                if (cwd) {
-                    o.cwd = cwd;
-                    g_free(cwd);
-                }
-            }
-        }
-    }
-    auto tab = std::make_unique<Tab>();
-    tab->id = nextTabId_++;
-    const unsigned long id = tab->id;
-    tab->view = std::make_unique<TerminalView>(o);
-    TerminalView* v = tab->view.get();
-    tab->text.set_text(baseTitle_);
-    tab->text.set_ellipsize(Pango::ELLIPSIZE_END);
-    tab->text.set_max_width_chars(24);
-    tab->text.set_width_chars(8);
-    tab->close.set_image_from_icon_name("window-close-symbolic", Gtk::ICON_SIZE_MENU);
-    tab->close.set_relief(Gtk::RELIEF_NONE);
-    tab->close.set_can_focus(false);
-    tab->close.set_tooltip_text("Close tab (Ctrl+Shift+W)");
-    tab->label.pack_start(tab->text, true, true);
-    tab->label.pack_start(tab->close, false, false);
-    tab->label.show_all();
-    // Deferred: the button lives in the tab that is closed.
-    // sigc::mem_fun (trackable): the idle is dropped if the window goes first.
-    tab->close.signal_clicked().connect([this, id] {
-        Glib::signal_idle().connect_once(sigc::bind(sigc::mem_fun(*this, &TerminalWindow::requestCloseTabById), id));
-    });
-
-    v->signalTitle.connect([this, v](const std::string& t) {
-        const int i = indexOf(v);
-        if (i < 0) return;
-        tabs_[i]->title = t;
-        tabs_[i]->text.set_text(t.empty() ? baseTitle_ : t);
-        tabs_[i]->text.set_tooltip_text(t);
-        updateTitle();
-    });
-    // The child exited (and is not held): close the tab. Deferred, because this is emitted from
-    // inside the view (its child watch or key handler).
-    v->signalChildExited.connect([this, id] { closeTabLater(id); });
-    v->signalExitStatus.connect([this, v](int status) {
-        const int i = indexOf(v);
-        if (i < 0) return;
+TerminalView* TerminalWindow::start() {
+    if (view_ || closing_) return nullptr;
+    view_ = std::make_unique<TerminalView>(opts_);
+    TerminalView* v = view_.get();
+    v->signalTitle.connect(sigc::mem_fun(*this, &TerminalWindow::onTerminalTitle));
+    // The child exited (and is not held): close the window. Deferred, because this is emitted
+    // from inside the view (its child watch or key handler).
+    v->signalChildExited.connect(sigc::mem_fun(*this, &TerminalWindow::closeLater));
+    v->signalExitStatus.connect([this](int status) {
         char t[64];
         if (WIFSIGNALED(status)) std::snprintf(t, sizeof t, "[killed: signal %d] ", WTERMSIG(status));
         else std::snprintf(t, sizeof t, "[exited: %d] ", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
-        tabs_[i]->title = t + (tabs_[i]->title.empty() ? baseTitle_ : tabs_[i]->title);
-        tabs_[i]->text.set_text(tabs_[i]->title);
+        termTitle_ = t + (termTitle_.empty() ? baseTitle_ : termTitle_);
         updateTitle();
     });
     v->signalBell.connect([this] {
         if (!is_active()) set_urgency_hint(true);
     });
     // PR #9 review: only a changed line is printed, so the font zoom (which rebuilds the painter
-    // and re-runs chooseMode()) does not repeat the renderer line on every step. It starts from
-    // the line the view had when it was created (emitted before this connect, so not printed,
-    // as before).
+    // and re-runs chooseMode()) does not repeat the renderer line on every step.
     v->signalBackend.connect([last = v->backendName()](const std::string& b) mutable {
         if (b == last) return;
         last = b;
         std::fprintf(stderr, "lunduke-terminal: %s\n", b.c_str());
     });
-    v->signalSearchChanged.connect([this, v] {
-        if (v == currentView()) updateSearchStatus();
-    });
-    v->signalSettingsRequested.connect([this] { showSettings(); });
+    v->signalSearchChanged.connect(sigc::mem_fun(*this, &TerminalWindow::updateSearchStatus));
+    v->signalSettingsRequested.connect(sigc::mem_fun(*this, &TerminalWindow::showSettings));
+    v->signalNewWindowRequested.connect(sigc::mem_fun(*this, &TerminalWindow::openNewWindow));
+    v->signalFindRequested.connect(sigc::mem_fun(*this, &TerminalWindow::showSearch));
+    v->signalFullscreenRequested.connect(sigc::mem_fun(*this, &TerminalWindow::toggleFullscreen));
+    v->signalMenubarRequested.connect([this](bool shown) { setMenubarShown(shown); });
+    v->signalStateChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
+    v->isMenubarShown = [this] { return menubarShown(); };
+    v->isFullscreen = [this] { return fullscreen_; };
     v->signalPasteConfirmOff.connect([this] {
         opts_.confirmPaste = false;
-        for (auto& t : tabs_) t->view->setConfirmPaste(false);
         std::string err, warn;
         saveSettings(opts_, settingsFile, &err, &warn);
     });
-
-    tabs_.push_back(std::move(tab));
-    const int page = nb_.append_page(*v, tabs_.back()->label);
-    nb_.set_tab_reorderable(*v, true);
+    overlay_.add(*v);
     v->show();
-    nb_.set_show_tabs(tabCount() > 1);
     if (!v->start()) {
         std::fprintf(stderr, "lunduke-terminal: could not start the shell\n");
-        closeTab(v);
+        overlay_.remove();
+        view_.reset();
+        hide();
         return nullptr;
     }
-    nb_.set_current_page(page);
     updateVisibility();
+    syncMenus();
+    fillSubmenus();
     v->grabTerminalFocus();
     return v;
 }
 
-std::string TerminalWindow::runningJobs() const {
-    std::string out;
-    for (const auto& t : tabs_) {
-        const std::string j = t->view->foregroundJob();
-        if (j.empty()) continue;
-        if (!out.empty()) out += ", ";
-        out += j;
+std::string TerminalWindow::runningJobs() const { return view_ ? view_->foregroundJob() : std::string(); }
+
+std::vector<std::string> TerminalWindow::newWindowArgv() const {
+    std::string self = "lunduke-terminal";
+    if (gchar* exe = g_file_read_link("/proc/self/exe", nullptr)) {
+        self = exe;
+        g_free(exe);
     }
-    return out;
+    std::vector<std::string> argv{self};
+    if (view_) {
+        argv.push_back("--profile");
+        argv.push_back(view_->profile().id);
+        // ... in the directory of the shell, like a new tab in other terminals.
+        const pid_t pid = view_->childPid();
+        if (pid > 0) {
+            if (gchar* cwd = g_file_read_link(("/proc/" + std::to_string(pid) + "/cwd").c_str(), nullptr)) {
+                argv.push_back("--working-directory");
+                argv.push_back(cwd);
+                g_free(cwd);
+            }
+        }
+    } else {
+        argv.push_back("--profile");
+        argv.push_back(opts_.profile);
+    }
+    return argv;
+}
+
+void TerminalWindow::openNewWindow() {
+    const std::vector<std::string> argv = newWindowArgv();
+    if (spawnHook) {
+        spawnHook(argv);
+        return;
+    }
+    std::vector<gchar*> cargv;
+    for (const auto& a : argv) cargv.push_back(const_cast<gchar*>(a.c_str()));
+    cargv.push_back(nullptr);
+    GError* err = nullptr;
+    // The new window is its own process: it must not inherit this one's PTY or descriptors.
+    if (!g_spawn_async(nullptr, cargv.data(), nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &err) && err) {
+        std::fprintf(stderr, "lunduke-terminal: new window: %s\n", err->message);
+        g_error_free(err);
+    }
 }
 
 void TerminalWindow::confirm(const std::string& question, const std::string& action, std::function<void()> yes) {
@@ -485,7 +419,7 @@ void TerminalWindow::confirm(const std::string& question, const std::string& act
         return;
     }
     // PR #6 review N4: a second close request while a question is open keeps the first one
-    // (it is raised again); replacing it lost the first answer's target.
+    // (it is raised again).
     if (confirmDialog_ && confirmDialog_->get_visible()) {
         confirmDialog_->present();
         return;
@@ -504,87 +438,291 @@ void TerminalWindow::confirm(const std::string& question, const std::string& act
     confirmDialog_->show();
 }
 
-void TerminalWindow::requestCloseTabById(unsigned long id) {
-    if (Tab* t = tabById(id)) requestCloseTab(t->view.get());
-}
-
 void TerminalWindow::dropConfirmDialog() {
     if (confirmDialog_ && !confirmDialog_->get_visible()) confirmDialog_.reset();
 }
 
-void TerminalWindow::requestCloseTab(TerminalView* v) {
-    if (indexOf(v) < 0) return;
-    const std::string job = v->foregroundJob();
+void TerminalWindow::requestClose() {
+    if (!view_ || poweringOff()) return;
+    const std::string job = runningJobs();
     if (job.empty()) {
-        closeTab(v);
+        closeTerminal();
         return;
     }
-    const unsigned long id = tabId(v);
-    confirm("Close this tab? \"" + job + "\" is still running.", "Close _Tab", [this, id] {
-        if (Tab* t = tabById(id)) closeTab(t->view.get());
-    });
+    confirm("Close this window? \"" + job + "\" is still running.", "Close _Window", [this] { closeTerminal(); });
 }
 
 bool TerminalWindow::on_delete_event(GdkEventAny* ev) {
-    if (closeConfirmed_) return ev ? Gtk::Window::on_delete_event(ev) : false;
-    const std::string jobs = runningJobs();
-    if (jobs.empty()) return ev ? Gtk::Window::on_delete_event(ev) : false;
-    confirm("Close this window? Still running: " + jobs + ".", "Close _Window", [this] {
+    if (poweringOff()) return true;  // already closing
+    if (closeConfirmed_ || runningJobs().empty()) {
+        if (ev && animationWanted() && mapped_) {
+            closeTerminal();  // the power-off first; the window goes when it is done
+            return true;
+        }
+        return ev ? Gtk::Window::on_delete_event(ev) : false;
+    }
+    confirm("Close this window? Still running: " + runningJobs() + ".", "Close _Window", [this] {
         closeConfirmed_ = true;
         if (confirmHook) return;  // tests: the delete event's caller sees "go ahead"
-        close();
+        closeTerminal();
     });
     if (confirmHook && closeConfirmed_) return false;
     return true;  // keep the window (the dialog decides)
 }
 
-void TerminalWindow::closeTab(TerminalView* v) {
-    const int i = indexOf(v);
-    if (i < 0 || closing_) return;
-    if (closingTab_) {  // called from inside another close (a signal while a view goes away)
-        closeTabLater(tabs_[i]->id);
-        return;
-    }
-    closingTab_ = true;
-    // Out of tabs_ first: anything that runs while the page and the view go away (switch-page,
-    // the view's signals) no longer finds this tab.
-    std::unique_ptr<Tab> dead = std::move(tabs_[i]);
-    tabs_.erase(tabs_.begin() + i);
-    nb_.remove_page(*dead->view);
-    dead.reset();  // the view's destructor hangs up its shell (without waiting)
-    closingTab_ = false;
-    scheduleTrim();
-    nb_.set_show_tabs(tabCount() > 1);
-    if (tabs_.empty()) {
-        hide();  // the last tab closes the window (and ends Gtk::Application::run)
-        return;
-    }
-    updateVisibility();
-    updateTitle();
-    if (auto* c = currentView()) c->grabTerminalFocus();
+void TerminalWindow::closeLater() {
+    // mem_fun on the window (a sigc::trackable): the idle callback is dropped if the window
+    // goes first.
+    Glib::signal_idle().connect_once(sigc::mem_fun(*this, &TerminalWindow::closeTerminal));
 }
 
-void TerminalWindow::afterSwitch() {
-    updateVisibility();
+void TerminalWindow::closeTerminal() {
+    if (closing_ || poweringOff()) return;
+    if (view_ && mapped_ && get_visible() && animationWanted()) {
+        startAnimation(Anim::PowerOff);
+        return;
+    }
+    finishClose();
+}
+
+void TerminalWindow::finishClose() {
+    if (closing_) return;
+    closing_ = true;
+    animTimer_.disconnect();
+    anim_ = Anim::None;
+    animArea_.hide();
+    if (view_) {
+        overlay_.remove();
+        view_.reset();  // the view's destructor hangs up its shell (without waiting)
+    }
+    hide();  // ends Gtk::Application::run
+}
+
+void TerminalWindow::onTerminalTitle(const std::string& t) {
+    termTitle_ = t;
     updateTitle();
-    if (searchShown()) runSearch();
-    else if (auto* v = currentView()) v->grabTerminalFocus();
 }
 
 void TerminalWindow::updateVisibility() {
-    const int cur = nb_.get_current_page();
+    if (!view_) return;
     const bool shown = mapped_ && !iconified_ && !obscured_;
-    for (auto& t : tabs_) {
-        const bool current = nb_.page_num(*t->view) == cur;
-        t->view->setWindowVisible(shown && current);
-        t->view->setWindowActive(is_active() && current);
-    }
+    view_->setWindowVisible(shown);
+    view_->setWindowActive(is_active());
 }
 
 void TerminalWindow::updateTitle() {
-    const Tab* t = tabAtPage(nb_.get_current_page());
-    if (!t || t->title.empty()) set_title(baseTitle_);
-    else set_title(t->title + " - Lunduke Terminal");
+    if (termTitle_.empty()) set_title(baseTitle_);
+    else set_title(termTitle_ + " - Lunduke Terminal");
+}
+
+// ---- menus ----
+
+namespace {
+// Menubar items have no mnemonics: Alt+letter belongs to the program in the terminal.
+Gtk::MenuItem* item(Gtk::Menu& m, const char* label, guint key = 0, Gdk::ModifierType mods = Gdk::ModifierType(0)) {
+    auto* i = Gtk::manage(new Gtk::MenuItem(label));
+    if (key)
+        if (auto* l = dynamic_cast<Gtk::AccelLabel*>(i->get_child())) l->set_accel(key, mods);
+    m.append(*i);
+    return i;
+}
+Gtk::CheckMenuItem* check(Gtk::Menu& m, const char* label, guint key = 0, Gdk::ModifierType mods = Gdk::ModifierType(0)) {
+    auto* i = Gtk::manage(new Gtk::CheckMenuItem(label));
+    if (key)
+        if (auto* l = dynamic_cast<Gtk::AccelLabel*>(i->get_child())) l->set_accel(key, mods);
+    m.append(*i);
+    return i;
+}
+void separator(Gtk::Menu& m) { m.append(*Gtk::manage(new Gtk::SeparatorMenuItem)); }
+Gtk::Menu& topMenu(Gtk::MenuBar& bar, const char* label) {
+    auto* top = Gtk::manage(new Gtk::MenuItem(label));
+    auto* menu = Gtk::manage(new Gtk::Menu);
+    top->set_submenu(*menu);
+    bar.append(*top);
+    return *menu;
+}
+const Gdk::ModifierType kCtrlShift = Gdk::CONTROL_MASK | Gdk::SHIFT_MASK;
+}  // namespace
+
+void TerminalWindow::buildMenubar() {
+    Gtk::Menu& file = topMenu(menubar_, "File");
+    item(file, "New Window", GDK_KEY_N, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::openNewWindow));
+    separator(file);
+    item(file, "Close Window", GDK_KEY_W, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::requestClose));
+
+    Gtk::Menu& edit = topMenu(menubar_, "Edit");
+    miCopy_ = item(edit, "Copy", GDK_KEY_C, kCtrlShift);
+    miCopy_->signal_activate().connect([this] {
+        if (view_) view_->copyClipboard();
+    });
+    item(edit, "Paste", GDK_KEY_V, kCtrlShift)->signal_activate().connect([this] {
+        if (view_) view_->pasteClipboard(false);
+    });
+    item(edit, "Select All", GDK_KEY_A, kCtrlShift)->signal_activate().connect([this] {
+        if (view_) view_->selectAll();
+    });
+    separator(edit);
+    item(edit, "Find...", GDK_KEY_F, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showSearch));
+    separator(edit);
+    item(edit, "Preferences...", GDK_KEY_S, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showSettings));
+    edit.signal_show().connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
+
+    Gtk::Menu& viewMenu = topMenu(menubar_, "View");
+    miMenubar_ = check(viewMenu, "Show Menubar");
+    miMenubar_->signal_toggled().connect([this] {
+        if (!syncing_) setMenubarShown(miMenubar_->get_active());
+    });
+    miFullscreen_ = check(viewMenu, "Fullscreen", GDK_KEY_F11);
+    miFullscreen_->signal_toggled().connect([this] {
+        if (!syncing_ && miFullscreen_->get_active() != fullscreen_) toggleFullscreen();
+    });
+    separator(viewMenu);
+    item(viewMenu, "Zoom In", GDK_KEY_plus, Gdk::CONTROL_MASK)->signal_activate().connect([this] {
+        if (view_) view_->zoomFont(1);
+    });
+    item(viewMenu, "Zoom Out", GDK_KEY_minus, Gdk::CONTROL_MASK)->signal_activate().connect([this] {
+        if (view_) view_->zoomFont(-1);
+    });
+    item(viewMenu, "Normal Size", GDK_KEY_0, Gdk::CONTROL_MASK)->signal_activate().connect([this] {
+        if (view_) view_->resetFontZoom();
+    });
+    separator(viewMenu);
+    miEffects_ = check(viewMenu, "CRT Effects", GDK_KEY_E, kCtrlShift);
+    miEffects_->signal_toggled().connect([this] {
+        if (!syncing_ && view_ && miEffects_->get_active() != view_->effectsOn()) view_->setEffects(miEffects_->get_active());
+    });
+    auto* intensity = Gtk::manage(new Gtk::MenuItem("Effects Intensity"));
+    intensity->set_submenu(intensityMenu_);
+    viewMenu.append(*intensity);
+    viewMenu.signal_show().connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
+    viewMenu.signal_show().connect(sigc::mem_fun(*this, &TerminalWindow::fillSubmenus));
+
+    Gtk::Menu& term = topMenu(menubar_, "Terminal");
+    auto* prof = Gtk::manage(new Gtk::MenuItem("Profile"));
+    prof->set_submenu(profileMenu_);
+    term.append(*prof);
+    item(term, "Next Profile", GDK_KEY_P, kCtrlShift)->signal_activate().connect([this] {
+        if (view_) view_->setProfile(nextProfileId(view_->profile().id));
+    });
+    term.signal_show().connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
+    term.signal_show().connect(sigc::mem_fun(*this, &TerminalWindow::fillSubmenus));
+
+    Gtk::Menu& help = topMenu(menubar_, "Help");
+    item(help, "About Lunduke Terminal")->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showAbout));
+    menubar_.show_all();
+    syncMenus();
+}
+
+void TerminalWindow::syncMenus() {
+    if (syncing_) return;
+    syncing_ = true;
+    if (miMenubar_) miMenubar_->set_active(menubar_.get_visible());
+    if (miFullscreen_) miFullscreen_->set_active(fullscreen_);
+    if (view_) {
+        if (miEffects_) miEffects_->set_active(view_->effectsOn());
+        if (miCopy_) miCopy_->set_sensitive(view_->hasSelection());
+    }
+    syncing_ = false;
+}
+
+void TerminalWindow::fillSubmenus() {
+    // Rebuilt only when their parent menu opens: never from inside one of their own handlers.
+    if (!view_) return;
+    fillProfileMenu(profileMenu_, view_->profile().id, [this](const std::string& id) {
+        if (view_) view_->setProfile(id);
+    });
+    fillIntensityMenu(intensityMenu_, view_->effectsIntensity(), [this](int pct) {
+        if (view_) view_->setEffectsIntensity(pct);
+    });
+}
+
+void TerminalWindow::setMenubarShown(bool shown, bool save) {
+    if (shown == menubar_.get_visible()) {
+        syncMenus();
+        return;
+    }
+    if (shown) menubar_.show();
+    else menubar_.hide();
+    opts_.menubar = shown;
+    syncMenus();
+    if (!save) return;
+    // Remembered for new windows (only this key changes).
+    try {
+        Glib::KeyFile kf;
+        if (Glib::file_test(settingsFile, Glib::FILE_TEST_EXISTS)) kf.load_from_file(settingsFile, Glib::KEY_FILE_KEEP_COMMENTS);
+        kf.set_boolean("terminal", "menubar", shown);
+        const std::string dir = Glib::path_get_dirname(settingsFile);
+        g_mkdir_with_parents(dir.c_str(), 0700);
+        Glib::file_set_contents(settingsFile, kf.to_data());
+    } catch (const Glib::Error& e) {
+        std::fprintf(stderr, "lunduke-terminal: %s: %s\n", settingsFile.c_str(), e.what().c_str());
+    }
+}
+
+int TerminalWindow::menubarHeight() {
+    if (!opts_.menubar) return 0;
+    int minH = 0, natH = 0;
+    menubar_.get_preferred_height(minH, natH);
+    return natH;
+}
+
+void TerminalWindow::showAbout() {
+    Gtk::AboutDialog d;
+    d.set_transient_for(*this);
+    d.set_program_name("Lunduke Terminal");
+    d.set_version(LTERM_VERSION);
+    d.set_logo_icon_name("org.lunduke.LundukeTerminal");
+    d.set_comments("A terminal with CRT effects, for LCOS.");
+    d.set_license_type(Gtk::LICENSE_GPL_3_0);
+    d.set_website("https://github.com/BryanLunduke/Lunduke-Term");
+    d.run();
+}
+
+// ---- CRT warm-up and power-off ----
+
+bool TerminalWindow::animationWanted() const {
+    if (!opts_.crtAnimation || !view_ || !view_->effectsOn()) return false;
+    // Reduce motion: the desktop's "enable animations" switch turns it off too.
+    if (auto s = Gtk::Settings::get_default())
+        if (!s->property_gtk_enable_animations().get_value()) return false;
+    return true;
+}
+
+void TerminalWindow::startAnimation(Anim a) {
+    anim_ = a;
+    animT_ = 0;
+    animStartUs_ = g_get_monotonic_time();
+    animArea_.show();
+    animArea_.queue_draw();
+    animTimer_.disconnect();
+    animTimer_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalWindow::onAnimTick), 16);
+}
+
+bool TerminalWindow::onAnimTick() {
+    const double ms = crtAnimationMs(anim_ == Anim::WarmUp ? CrtAnimation::WarmUp : CrtAnimation::PowerOff);
+    animT_ = std::min(1.0, (g_get_monotonic_time() - animStartUs_) / 1000.0 / ms);
+    animArea_.queue_draw();
+    if (animT_ < 1.0) return true;
+    const Anim done = anim_;
+    anim_ = Anim::None;
+    animArea_.hide();
+    if (done == Anim::PowerOff) Glib::signal_idle().connect_once(sigc::mem_fun(*this, &TerminalWindow::finishClose));
+    return false;
+}
+
+bool TerminalWindow::onAnimDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
+    if (anim_ == Anim::None || !view_) return false;
+    int gx = 0, gy = 0, gw = 0, gh = 0;
+    view_->glassRect(gx, gy, gw, gh);
+    int dx = 0, dy = 0;
+    if (view_->drawWidget().translate_coordinates(animArea_, 0, 0, dx, dy)) {
+        gx += dx;
+        gy += dy;
+    }
+    Rgb c = view_->phosphorColor();
+    drawCrtAnimation(cr->cobj(), anim_ == Anim::WarmUp ? CrtAnimation::WarmUp : CrtAnimation::PowerOff, animT_, gx, gy, gw,
+                     gh, c);
+    return true;
 }
 
 // ---- search ----
@@ -598,8 +736,10 @@ void TerminalWindow::showSearch() {
 
 void TerminalWindow::hideSearch() {
     searchBox_.hide();
-    for (auto& t : tabs_) t->view->clearSearch();
-    if (auto* v = currentView()) v->grabTerminalFocus();
+    if (view_) {
+        view_->clearSearch();
+        view_->grabTerminalFocus();
+    }
 }
 
 void TerminalWindow::runSearch() {
@@ -653,24 +793,12 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
     }
     if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
         switch (k) {
-        case GDK_KEY_t: newTab(); return true;
-        case GDK_KEY_w:
-            if (auto* v = currentView()) requestCloseTab(v);
-            return true;
+        case GDK_KEY_n: openNewWindow(); return true;
+        case GDK_KEY_w: case GDK_KEY_q: requestClose(); return true;
         case GDK_KEY_f: showSearch(); return true;
         case GDK_KEY_s: showSettings(); return true;
+        case GDK_KEY_m: setMenubarShown(!menubarShown()); return true;
         default: break;
-        }
-    }
-    if (mods == GDK_CONTROL_MASK && tabCount() > 1) {
-        const int n = tabCount(), cur = nb_.get_current_page();
-        if (ev->keyval == GDK_KEY_Page_Up || ev->keyval == GDK_KEY_KP_Page_Up) {
-            nb_.set_current_page((cur + n - 1) % n);
-            return true;
-        }
-        if (ev->keyval == GDK_KEY_Page_Down || ev->keyval == GDK_KEY_KP_Page_Down) {
-            nb_.set_current_page((cur + 1) % n);
-            return true;
         }
     }
     if (searchShown() && ev->keyval == GDK_KEY_Escape && entry_.has_focus()) {
@@ -696,37 +824,41 @@ void TerminalWindow::showSettings() {
 }
 
 void TerminalWindow::commitScrollbackLimits() {
-    for (auto& t : tabs_) t->view->commitScrollbackLimit();
+    if (view_) view_->commitScrollbackLimit();
 }
 
 void TerminalWindow::profilesChanged(const std::string& oldId, const std::string& newId) {
-    for (auto& t : tabs_)
-        if (t->view->profile().id == oldId) t->view->setProfile(newId);
+    if (view_ && view_->profile().id == oldId) view_->setProfile(newId);
     if (opts_.profile == oldId) opts_.profile = newId;
 }
 
 void TerminalWindow::applySettings(const ViewOptions& o) {
-    for (auto& t : tabs_) {
-        TerminalView& v = *t->view;
+    if (view_) {
+        TerminalView& v = *view_;
         const ViewOptions& cur = v.options();
         if (cur.tube.frame != o.tube.frame) v.setFrame(o.tube.frame);
         if (v.profile().id != o.profile) v.setProfile(o.profile);
         if (cur.fontFamily != o.fontFamily || cur.fontPx != o.fontPx) v.setFont(o.fontFamily, o.fontPx);
         if (cur.effectsQuality != o.effectsQuality) v.setEffectsQuality(o.effectsQuality);
+        if (cur.effectsIntensity != o.effectsIntensity) v.setEffectsIntensity(o.effectsIntensity);
         if (cur.scrollbackLines != o.scrollbackLines) v.setScrollbackLines(o.scrollbackLines);
         if (cur.scrollbar != o.scrollbar) v.setScrollbar(o.scrollbar);
         if (cur.confirmPaste != o.confirmPaste) v.setConfirmPaste(o.confirmPaste);
+        v.setCrtAnimation(o.crtAnimation);
     }
     const auto command = opts_.command;
     opts_.profile = o.profile;
     opts_.fontFamily = o.fontFamily;
     opts_.fontPx = o.fontPx;
     opts_.effectsQuality = o.effectsQuality;
+    opts_.effectsIntensity = o.effectsIntensity;
     opts_.scrollbackLines = o.scrollbackLines;
     opts_.tube.frame = o.tube.frame;
     opts_.scrollbar = o.scrollbar;
     opts_.confirmPaste = o.confirmPaste;
+    opts_.crtAnimation = o.crtAnimation;
     opts_.command = command;
+    syncMenus();
 }
 
 SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
@@ -757,7 +889,7 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     quality.set_tooltip_text("auto: reduced on software rendering; static: no animation (0% idle CPU)");
     scrollback.set_range(0, static_cast<double>(kMaxScrollbackLines));
     scrollback.set_increments(1000, 10000);
-    scrollback.set_tooltip_text("Lines of history kept per tab (at most 100,000). Lowering it drops the oldest "
+    scrollback.set_tooltip_text("Lines of history kept per window (at most 100,000). Lowering it drops the oldest "
                                 "lines when new output arrives.");
     frame.append("-1", "Profile default");
     frame.append("1", "On");
@@ -804,6 +936,15 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     addRow("Font", font);
     addRow("Font size (px)", fontPx);
     addRow("Effects quality", quality);
+    intensity.set_range(0, 100);
+    intensity.set_increments(5, 25);
+    intensity.set_digits(0);
+    intensity.set_value_pos(Gtk::POS_RIGHT);
+    for (int m : {25, 50, 75}) intensity.add_mark(m, Gtk::POS_BOTTOM, "");
+    intensity.signal_format_value().connect([](double v) { return Glib::ustring::format(static_cast<int>(v + 0.5)) + " %"; });
+    intensity.set_tooltip_text("Scales every CRT effect at once: glow, scanlines, curvature, burn-in, flicker, noise and "
+                               "colour fringes. 100 % is the profile as designed");
+    addRow("Effects intensity", intensity);
     addRow("Scrollback lines", scrollback);
     scrollbackNote.set_halign(Gtk::ALIGN_START);
     scrollbackNote.set_xalign(0);
@@ -816,6 +957,9 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
         "Ask before a multi-line paste, and before any paste that runs sudo. "
         "A multi-line paste is not asked while the application has bracketed paste on; sudo still is.");
     grid->attach(confirmPaste, 0, row++, 2, 1);
+    crtAnimation.set_tooltip_text("A warm-up glow when a window opens and a collapse to a dot when it closes "
+                                  "(CRT profiles only; off when the desktop turns animations off)");
+    grid->attach(crtAnimation, 0, row++, 2, 1);
     status.set_halign(Gtk::ALIGN_START);
     status.set_line_wrap(true);
     status.set_max_width_chars(60);
@@ -832,6 +976,8 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     fontPx.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     scrollback.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     confirmPaste.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    intensity.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    crtAnimation.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     save.signal_clicked().connect([this] {
         std::string err, warn;
         if (!saveSettings(options(), win_.settingsFile, &err, &warn)) status.set_text("Not saved: " + err);
@@ -856,6 +1002,8 @@ void SettingsDialog::load(const ViewOptions& o) {
     frame.set_active_id(std::to_string(o.tube.frame < 0 ? -1 : (o.tube.frame > 0 ? 1 : 0)));
     scrollbar.set_active_id(std::to_string(o.scrollbar < 0 ? -1 : (o.scrollbar > 0 ? 1 : 0)));
     confirmPaste.set_active(o.confirmPaste);
+    intensity.set_value(std::clamp(o.effectsIntensity, 0, 100));
+    crtAnimation.set_active(o.crtAnimation);
     status.set_text("");
     updateFrameSensitivity();
     loading_ = false;
@@ -872,6 +1020,8 @@ ViewOptions SettingsDialog::options() const {
     o.tube.frame = std::stoi(frame.get_active_id().empty() ? std::string("-1") : std::string(frame.get_active_id()));
     o.scrollbar = std::stoi(scrollbar.get_active_id().empty() ? std::string("-1") : std::string(scrollbar.get_active_id()));
     o.confirmPaste = confirmPaste.get_active();
+    o.effectsIntensity = static_cast<int>(intensity.get_value() + 0.5);
+    o.crtAnimation = crtAnimation.get_active();
     return o;
 }
 
@@ -1022,9 +1172,9 @@ void SettingsDialog::updateScrollbackNote() {
     const double mb = VtermSession::scrollbackBytesFull(lines, cols) / (1024.0 * 1024.0);
     char t[200];
     if (mb >= 100)
-        std::snprintf(t, sizeof t, "Warning: up to %.0f MB per tab when full (%d columns). Every tab keeps its own.", mb, cols);
+        std::snprintf(t, sizeof t, "Warning: up to %.0f MB per window when full (%d columns). Every window keeps its own.", mb, cols);
     else
-        std::snprintf(t, sizeof t, "Up to %.*f MB per tab when full (%d columns).", mb < 10 ? 1 : 0, mb, cols);
+        std::snprintf(t, sizeof t, "Up to %.*f MB per window when full (%d columns).", mb < 10 ? 1 : 0, mb, cols);
     scrollbackNote.set_text(t);
 }
 

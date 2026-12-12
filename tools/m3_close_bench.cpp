@@ -46,28 +46,30 @@ static void run(const char* label, const std::vector<std::string>& cmd, int n) {
     ViewOptions o;
     o.command = cmd;
     o.profile = "plain";
-    TerminalWindow win(o);
-    win.settingsFile = "/dev/null";
-    win.set_default_size(640, 400);
-    win.show_all();
+    o.crtAnimation = false;
+    // 1.1: one terminal per window, so this closes windows (one process here, as in the tests).
+    std::vector<std::unique_ptr<TerminalWindow>> wins;
     std::vector<pid_t> pids;
     for (int i = 0; i < n; ++i) {
-        TerminalView* v = win.newTab(true);
+        wins.push_back(std::make_unique<TerminalWindow>(o));
+        wins.back()->settingsFile = "/dev/null";
+        wins.back()->set_default_size(640, 400);
+        wins.back()->show_all();
+        TerminalView* v = wins.back()->start();
         if (v) pids.push_back(v->childPid());
         pump(10);
     }
     pump(500);  // the children are up (traps installed)
     std::vector<double> ms;
-    // Keep one tab so the window stays; close the others, newest first.
-    while (win.tabCount() > 1) {
-        TerminalView* v = win.view(win.tabCount() - 1);
+    // Keep the first window; close the others, newest first.
+    for (size_t i = wins.size(); i-- > 1;) {
         const auto t0 = std::chrono::steady_clock::now();
-        win.closeTab(v);
+        wins[i]->closeTerminal();
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         pump(5);
     }
     const auto c0 = std::chrono::steady_clock::now();
-    const std::vector<pid_t> closed(pids.begin() + 1, pids.end());  // tab 0 stays open
+    const std::vector<pid_t> closed(pids.begin() + 1, pids.end());  // window 0 stays open
     double goneMs = -1;
     for (int t = 0; t < 6000; t += 20) {
         bool all = true;
