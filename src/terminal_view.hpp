@@ -234,6 +234,8 @@ public:
     void setScrollbackLines(long long lines);
     void commitScrollbackLimit();  // applies a pending lower limit (Settings closed)
     long long pendingScrollbackLimit() const { return pendingSbLimit_; }  // -1: none
+    // Live reload: cursor shape/blink, effects on/off (-1: the profile decides), word chars.
+    void applyLiveExtras(const std::string& cursorShape, bool cursorBlink, int effects, const std::string& wordChars);
     void setFrame(int frame);  // -1 profile default, 0 off, 1 on (only profiles with a bezel option)
     pid_t childPid() const { return session_->childPid(); }
     // Review item 9: the PTY's foreground process group is not the child's own (a shell runs a

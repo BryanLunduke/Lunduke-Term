@@ -71,7 +71,7 @@ vterm_lib = static_library('lterm-vterm', 'src/vterm_session.cpp', 'src/selectio
 # The GTK sources. The app, the GTK tests and the window benches all compile these (the
 # tests with their own sanitizer flags), so every target takes the same list and a new
 # source cannot be left out of one of them (the M5 benches once failed to link that way).
-gui_srcs = files('src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp')
+gui_srcs = files('src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp', 'src/settings_style.cpp')
 
 lterm_exe = executable('lunduke-terminal',
   'src/main.cpp', 'src/cli.cpp', gui_srcs,
@@ -210,6 +210,12 @@ ux_test_exe = executable('ux_test', 'tests/ux_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('ux', ux_test_exe, env : view_env, timeout : 120, is_parallel : false)
+# Restyled settings dialog: settings.ini live reload and the Command Center link. Skips without $DISPLAY.
+settings_ui_test_exe = executable('settings_ui_test', 'tests/settings_ui_test.cpp', gui_srcs,
+  include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep],
+  cpp_args : ['-fsanitize=address', '-fno-omit-frame-pointer'], link_args : ['-fsanitize=address'])
+test('settings-ui', settings_ui_test_exe, env : view_env, timeout : 120, is_parallel : false)
 # Default scrollback 5000; a saved scrollback-lines is kept. Runs the binary; skips without $DISPLAY.
 test('scrollback-default', find_program('sh'), args : [files('tests/scrollback_default_test.sh'), lterm_exe,
     get_option('b_sanitize') != 'none' ? '10000' : '3000'],  # size-settle bound, as ltermWaitMs(3000, 10000)
