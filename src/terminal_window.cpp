@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terminal_window.hpp"
 
+#include "settings_style.hpp"
+#include "settings_load.hpp"
+
 #include "crt_animation.hpp"
 #include "custom_profiles.hpp"
 #include "grid_painter.hpp"
@@ -16,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <set>
+#include <glib.h>
 #include <sys/wait.h>
 
 #ifndef LTERM_VERSION
@@ -23,6 +27,10 @@
 #endif
 
 namespace lterm {
+
+namespace {
+std::vector<TerminalWindow*>& openWindows();
+}
 
 std::string settingsPath() {
     return Glib::build_filename(Glib::get_user_config_dir(), "lunduke-terminal", "settings.ini");
@@ -198,6 +206,7 @@ WindowSize defaultWindowSize(const ViewOptions& opts) {
 TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title)
     : opts_(opts), baseTitle_(title) {
     settingsFile = settingsPath();
+    openWindows().push_back(this);
     set_title(baseTitle_);
     add_events(Gdk::VISIBILITY_NOTIFY_MASK | Gdk::STRUCTURE_MASK);
     // F10 opens a menubar in GTK by default; terminal programs (mc, htop) need it.
@@ -305,6 +314,11 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
 
 TerminalWindow::~TerminalWindow() {
     closing_ = true;
+    reloadTimer_.disconnect();
+    if (dirMonitor_) dirMonitor_->cancel();
+    if (profilesMonitor_) profilesMonitor_->cancel();
+    auto& ow = openWindows();
+    ow.erase(std::remove(ow.begin(), ow.end(), this), ow.end());
     animTimer_.disconnect();
     settings_.reset();
     if (view_) {
@@ -347,6 +361,7 @@ TerminalView* TerminalWindow::start() {
     v->signalStateChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
     v->isMenubarShown = [this] { return menubarShown(); };
     v->isFullscreen = [this] { return fullscreen_; };
+    startSettingsMonitor();
     v->signalPasteConfirmOff.connect([this] {
         opts_.confirmPaste = false;
         std::string err, warn;
@@ -866,7 +881,7 @@ void TerminalWindow::applySettings(const ViewOptions& o) {
 
 SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     : Gtk::Dialog("Lunduke Terminal settings", win, false), win_(win) {
-    set_default_size(420, -1);
+    set_default_size(600, 660);
     add_button("_Close", Gtk::RESPONSE_CLOSE);
     signal_response().connect([this](int) { hide(); });
     // PR #6 review N2: a lower scrollback limit is applied when the dialog closes (Close, Esc,
@@ -904,41 +919,6 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     scrollbar.set_tooltip_text(
         "Automatic shows the bar for plain and modern, and hides it on CRT profiles so the tube is unchanged");
 
-    auto* grid = Gtk::manage(new Gtk::Grid);
-    grid->set_row_spacing(6);
-    grid->set_column_spacing(12);
-    grid->set_border_width(12);
-    int row = 0;
-    auto addRow = [&](const char* text, Gtk::Widget& w) {
-        auto* l = Gtk::manage(new Gtk::Label(text));
-        l->set_halign(Gtk::ALIGN_END);
-        w.set_hexpand(true);
-        grid->attach(*l, 0, row, 1, 1);
-        grid->attach(w, 1, row, 1, 1);
-        ++row;
-    };
-    addRow("Profile", profile);
-    {
-        auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-        for (Gtk::Button* b : {&newProfile, &copyProfile, &editProfile, &renameProfile, &deleteProfile})
-            box->pack_start(*b, false, false);
-        newProfile.set_tooltip_text("A new custom profile with the Plain profile's values");
-        copyProfile.set_tooltip_text("Built-in profiles are read-only: copy one to change it");
-        grid->attach(*box, 1, row++, 1, 1);
-        profileNote.set_halign(Gtk::ALIGN_START);
-        profileNote.set_xalign(0);
-        profileNote.set_line_wrap(true);
-        profileNote.set_max_width_chars(60);
-        grid->attach(profileNote, 1, row++, 1, 1);
-        newProfile.signal_clicked().connect([this] { createProfile(false); });
-        copyProfile.signal_clicked().connect([this] { createProfile(true); });
-        editProfile.signal_clicked().connect([this] { editCurrentProfile(); });
-        renameProfile.signal_clicked().connect([this] { renameCurrentProfile(); });
-        deleteProfile.signal_clicked().connect([this] { deleteCurrentProfile(); });
-    }
-    addRow("Font", font);
-    addRow("Font size (px)", fontPx);
-    addRow("Effects quality", quality);
     intensity.set_range(0, 100);
     intensity.set_increments(5, 25);
     intensity.set_digits(0);
@@ -947,31 +927,8 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     intensity.signal_format_value().connect([](double v) { return Glib::ustring::format(static_cast<int>(v + 0.5)) + " %"; });
     intensity.set_tooltip_text("Scales every CRT effect at once: glow, scanlines, curvature, burn-in, flicker, noise and "
                                "colour fringes. 100 % is the profile as designed");
-    addRow("Effects intensity", intensity);
-    addRow("Scrollback lines", scrollback);
-    scrollbackNote.set_halign(Gtk::ALIGN_START);
-    scrollbackNote.set_xalign(0);
-    scrollbackNote.set_line_wrap(true);
-    scrollbackNote.set_max_width_chars(60);
-    grid->attach(scrollbackNote, 1, row++, 1, 1);
-    addRow("Bezel (frame)", frame);
-    addRow("Scrollbar", scrollbar);
-    confirmPaste.set_tooltip_text(
-        "Ask before a multi-line paste, and before any paste that runs sudo. "
-        "A multi-line paste is not asked while the application has bracketed paste on; sudo still is.");
-    grid->attach(confirmPaste, 0, row++, 2, 1);
-    crtAnimation.set_tooltip_text("A warm-up glow when a window opens and a collapse to a dot when it closes "
-                                  "(CRT profiles only; off when the desktop turns animations off)");
-    grid->attach(crtAnimation, 0, row++, 2, 1);
-    status.set_halign(Gtk::ALIGN_START);
-    status.set_line_wrap(true);
-    status.set_max_width_chars(60);
-    status.set_xalign(0);
-    save.set_valign(Gtk::ALIGN_START);  // a wrapped warning must not stretch the button
-    grid->attach(save, 0, row, 1, 1);
-    grid->attach(status, 1, row, 1, 1);
-    get_content_area()->pack_start(*grid, true, true);
-    grid->show_all();
+
+    buildUi();
 
     load(current);
     for (Gtk::ComboBoxText* c : {&profile, &font, &quality, &frame, &scrollbar})
@@ -982,10 +939,15 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     intensity.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     crtAnimation.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     save.signal_clicked().connect([this] {
+        autoSaveTimer_.disconnect();
+        userEdited_ = false;
         std::string err, warn;
+        // An automatic save may already have replaced a corrupt file: report that warning once.
+        const std::string earlier = std::exchange(autoSaveWarning_, std::string());
         if (!saveSettings(options(), win_.settingsFile, &err, &warn)) status.set_text("Not saved: " + err);
-        else if (!warn.empty()) status.set_text("Warning: " + warn + ". Saved.");
+        else if (!warn.empty() || !earlier.empty()) status.set_text("Warning: " + (warn.empty() ? earlier : warn) + ". Saved.");
         else status.set_text("Saved to " + win_.settingsFile);
+        win_.noteSettingsWritten();
     });
 }
 
@@ -1009,6 +971,7 @@ void SettingsDialog::load(const ViewOptions& o) {
     crtAnimation.set_active(o.crtAnimation);
     status.set_text("");
     updateFrameSensitivity();
+    syncChoices();
     loading_ = false;
 }
 
@@ -1043,8 +1006,9 @@ void SettingsDialog::updateProfileButtons() {
     const bool custom = isCustomProfileId(profile.get_active_id());
     for (Gtk::Button* b : {&editProfile, &renameProfile, &deleteProfile}) b->set_sensitive(custom);
     copyProfile.set_sensitive(findProfile(profile.get_active_id()) != nullptr);
-    profileNote.set_text(custom ? "Custom profile, stored in " + customProfilesDir()
-                                : "Built-in profile (read-only). Copy it to make your own.");
+    profileNote.set_text(custom ? "\u201c" + customProfileName(profile.get_active_id()) +
+                                      "\u201d is a custom profile. Edit, Rename and Delete change it."
+                                : "Built-in looks are read-only. Use \u201cCopy current look\u2026\u201d to make your own.");
 }
 
 std::string SettingsDialog::askName(const std::string& title, const std::string& suggested, const std::string& renaming) {
@@ -1137,6 +1101,7 @@ void SettingsDialog::renameCurrentProfile() {
 void SettingsDialog::deleteCurrentProfile() {
     const std::string id = profile.get_active_id();
     if (!isCustomProfileId(id)) return;
+    flushAutoSave();  // an earlier change is saved before the delete decides about the default
     const std::string q = "Delete the profile \"" + customProfileName(id) + "\"? Its file is removed.";
     bool yes;
     if (confirmDeleteHook) yes = confirmDeleteHook(q);
@@ -1155,6 +1120,10 @@ void SettingsDialog::deleteCurrentProfile() {
     win_.profilesChanged(id, kDefaultProfile);
     fillProfiles(kDefaultProfile);
     changed();
+    // Deleting only changes settings.ini when the deleted profile was the saved default (below);
+    // the fallback shown in the window is not saved as the new default.
+    autoSaveTimer_.disconnect();
+    userEdited_ = false;
     // PR #7 review: the deleted profile was the saved default: settings.ini goes back to amber.
     std::string resetErr;
     if (resetDeletedDefaultProfile(win_.settingsFile, id, &resetErr))
@@ -1194,6 +1163,9 @@ void SettingsDialog::changed() {
     }
     win_.applySettings(o);
     syncFontPx(o.fontPx);
+    syncChoices();
+    userEdited_ = true;
+    autoSave();
 }
 
 void SettingsDialog::syncFontPx(int overridePx) {
@@ -1204,6 +1176,452 @@ void SettingsDialog::syncFontPx(int overridePx) {
     loading_ = true;
     fontPx.set_value(overridePx > 0 ? overridePx : autoPx_);
     loading_ = was;
+}
+
+
+// ---- restyled settings dialog (Option 3) ----
+
+namespace {
+
+void addClass(Gtk::Widget& w, const char* c) { w.get_style_context()->add_class(c); }
+
+Gtk::Label* caption(const Glib::ustring& text, const char* cls) {
+    auto* l = Gtk::manage(new Gtk::Label(text));
+    l->set_xalign(0);
+    l->set_halign(Gtk::ALIGN_START);
+    addClass(*l, cls);
+    return l;
+}
+
+// A titled, rounded card (Command Center's "group").
+Gtk::Box* group(const Glib::ustring& title, Gtk::Grid*& grid) {
+    auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 4));
+    addClass(*box, "lt-group");
+    box->pack_start(*caption(title, "lt-group-title"), Gtk::PACK_SHRINK);
+    grid = Gtk::manage(new Gtk::Grid);
+    grid->set_column_spacing(18);
+    grid->set_row_spacing(7);
+    grid->set_margin_top(4);
+    box->pack_start(*grid, Gtk::PACK_SHRINK);
+    return box;
+}
+
+// One row: bold caption + short faint help on the left, the control on the right, with a
+// hairline above every row but the first (Command Center's Terminal page).
+void addSettingRow(Gtk::Grid& grid, int& row, const Glib::ustring& title, const Glib::ustring& help,
+                   Gtk::Widget& control, Gtk::Label* note = nullptr) {
+    if (row > 0) {
+        auto* rule = Gtk::manage(new Gtk::Separator(Gtk::ORIENTATION_HORIZONTAL));
+        addClass(*rule, "lt-rule");
+        grid.attach(*rule, 0, row++, 2, 1);
+    }
+    auto* left = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 2));
+    left->set_valign(Gtk::ALIGN_CENTER);
+    left->set_size_request(190, -1);
+    auto* t = caption(title, "lt-strong");
+    t->set_line_wrap(true);
+    t->set_max_width_chars(24);
+    t->set_mnemonic_widget(control);
+    left->pack_start(*t, Gtk::PACK_SHRINK);
+    if (!help.empty()) {
+        auto* h = caption(help, "lt-faint");
+        h->set_line_wrap(true);
+        h->set_max_width_chars(26);
+        left->pack_start(*h, Gtk::PACK_SHRINK);
+    }
+    auto* right = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 3));
+    right->set_hexpand(true);
+    right->set_valign(Gtk::ALIGN_CENTER);
+    right->pack_start(control, Gtk::PACK_SHRINK);
+    if (note) {
+        note->set_xalign(0);
+        note->set_halign(Gtk::ALIGN_START);
+        note->set_line_wrap(true);
+        note->set_max_width_chars(48);
+        addClass(*note, "lt-faint");
+        right->pack_start(*note, Gtk::PACK_SHRINK);
+    }
+    grid.attach(*left, 0, row, 1, 1);
+    grid.attach(*right, 1, row, 1, 1);
+    ++row;
+}
+
+}  // namespace
+
+void SettingsDialog::buildUi() {
+    installSettingsStyle();
+    get_style_context()->add_class("lt-settings");
+    set_title("Lunduke Terminal settings");
+
+    auto* page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 12));
+    page->set_border_width(16);
+
+    auto* head = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 2));
+    head->pack_start(*caption("Lunduke Terminal settings", "lt-title"), Gtk::PACK_SHRINK);
+    savedNote.set_text("Changes apply right away and are saved automatically.");
+    addClass(savedNote, "lt-subtitle");
+    savedNote.set_xalign(0);
+    savedNote.set_line_wrap(true);
+    head->pack_start(savedNote, Gtk::PACK_SHRINK);
+    page->pack_start(*head, Gtk::PACK_SHRINK);
+
+    // The combo boxes and check buttons stay the model (the tests use them); they are hidden
+    // and mirrored by segmented buttons and switches.
+    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&quality, &frame, &scrollbar, &confirmPaste,
+                                                              &crtAnimation, &save}) {
+        w->set_no_show_all(true);
+        w->hide();
+    }
+
+    auto segmented = [&](Gtk::ComboBoxText& combo, const std::vector<std::pair<std::string, Glib::ustring>>& items) {
+        auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 0));
+        addClass(*box, "lt-linked");
+        box->set_halign(Gtk::ALIGN_START);
+        Gtk::RadioButton::Group g;
+        std::vector<std::pair<std::string, Gtk::RadioButton*>> buttons;
+        for (const auto& it : items) {
+            auto* b = Gtk::manage(new Gtk::RadioButton(g, it.second));
+            b->set_mode(false);  // drawn as a toggle button
+            b->set_focus_on_click(false);
+            const std::string id = it.first;
+            b->signal_toggled().connect([this, &combo, b, id] {
+                if (syncingUi_ || !b->get_active()) return;
+                if (combo.get_active_id() != id) combo.set_active_id(id);
+            });
+            box->pack_start(*b, Gtk::PACK_SHRINK);
+            buttons.push_back({id, b});
+        }
+        choices_.push_back({&combo, buttons});
+        return box;
+    };
+    auto switchFor = [&](Gtk::CheckButton& check) {
+        auto* sw = Gtk::manage(new Gtk::Switch);
+        sw->set_halign(Gtk::ALIGN_START);
+        sw->set_valign(Gtk::ALIGN_CENTER);
+        sw->property_active().signal_changed().connect([this, &check, sw] {
+            if (syncingUi_) return;
+            if (check.get_active() != sw->get_active()) check.set_active(sw->get_active());
+        });
+        switches_.push_back({&check, sw});
+        auto* line = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 0));
+        line->pack_start(*sw, Gtk::PACK_SHRINK);
+        return line;
+    };
+
+    // Look
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Look", grid);
+        int row = 0;
+        profile.set_hexpand(true);
+        addSettingRow(*grid, row, "Monitor look", "The colours and screen style of the terminal.", profile);
+        intensity.set_hexpand(true);
+        intensity.set_size_request(260, -1);
+        addSettingRow(*grid, row, "Effects strength", "How strong the CRT effects are. 100 % is the look as designed.",
+                      intensity);
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+    // Screen
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Screen", grid);
+        int row = 0;
+        addSettingRow(*grid, row, "Animation quality", "How much the screen moves. Automatic uses Reduced without a graphics card.",
+                      *segmented(quality, {{"auto", "Automatic"}, {"full", "Full"}, {"reduced", "Reduced"}, {"static", "Still"}}));
+        addSettingRow(*grid, row, "Monitor case", "The plastic frame around the screen.",
+                      *segmented(frame, {{"-1", "Look's default"}, {"1", "On"}, {"0", "Off"}}), nullptr);
+        addSettingRow(*grid, row, "Power-on animation", "A warm-up glow when a window opens and a power-off when it closes.",
+                      *switchFor(crtAnimation));
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+    // Text
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Text", grid);
+        int row = 0;
+        font.set_hexpand(true);
+        addSettingRow(*grid, row, "Font", "The monitor look sets its own font.", font);
+        auto* sizeLine = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+        fontPx.set_halign(Gtk::ALIGN_START);
+        sizeLine->pack_start(fontPx, Gtk::PACK_SHRINK);
+        auto* px = caption("pixels", "lt-faint");
+        px->set_valign(Gtk::ALIGN_CENTER);
+        sizeLine->pack_start(*px, Gtk::PACK_SHRINK);
+        addSettingRow(*grid, row, "Text size", "In pixels. Choosing a look switches to that look's size.", *sizeLine);
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+    // Windows & behavior
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Windows and behavior", grid);
+        int row = 0;
+        scrollback.set_halign(Gtk::ALIGN_START);
+        addSettingRow(*grid, row, "History", "Lines you can scroll back through.", scrollback, &scrollbackNote);
+        addSettingRow(*grid, row, "Scroll bar", "Automatic hides it on CRT looks so the screen is unchanged.",
+                      *segmented(scrollbar, {{"-1", "Automatic"}, {"1", "On"}, {"0", "Off"}}));
+        addSettingRow(*grid, row, "Ask before pasting", "Several lines, or anything that runs sudo.",
+                      *switchFor(confirmPaste));
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+    // Custom profiles
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Custom profiles", grid);
+        auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+        newProfile.set_label("New…");
+        copyProfile.set_label("Copy current look…");
+        editProfile.set_label("Edit…");
+        renameProfile.set_label("Rename…");
+        deleteProfile.set_label("Delete");
+        for (Gtk::Button* b : {&newProfile, &copyProfile, &editProfile, &renameProfile, &deleteProfile}) {
+            addClass(*b, "lt-action");
+            box->pack_start(*b, Gtk::PACK_SHRINK);
+        }
+        newProfile.set_tooltip_text("A new custom profile with the Plain profile's values");
+        copyProfile.set_tooltip_text("Built-in profiles are read-only: copy one to change it");
+        box->set_halign(Gtk::ALIGN_START);
+        grid->attach(*box, 0, 0, 1, 1);
+        profileNote.set_xalign(0);
+        profileNote.set_halign(Gtk::ALIGN_START);
+        profileNote.set_line_wrap(true);
+        profileNote.set_max_width_chars(70);
+        addClass(profileNote, "lt-faint");
+        grid->attach(profileNote, 0, 1, 1, 1);
+        newProfile.signal_clicked().connect([this] { createProfile(false); });
+        copyProfile.signal_clicked().connect([this] { createProfile(true); });
+        editProfile.signal_clicked().connect([this] { editCurrentProfile(); });
+        renameProfile.signal_clicked().connect([this] { renameCurrentProfile(); });
+        deleteProfile.signal_clicked().connect([this] { deleteCurrentProfile(); });
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+
+    status.set_halign(Gtk::ALIGN_START);
+    status.set_xalign(0);
+    status.set_line_wrap(true);
+    status.set_max_width_chars(70);
+    addClass(status, "lt-status");
+    page->pack_start(status, Gtk::PACK_SHRINK);
+    // Hidden model widgets must be parented so they are destroyed with the dialog.
+    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&quality, &frame, &scrollbar, &confirmPaste,
+                                                              &crtAnimation, &save})
+        page->pack_start(*w, Gtk::PACK_SHRINK);
+
+    auto* scroll = Gtk::manage(new Gtk::ScrolledWindow);
+    scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+    scroll->add(*page);
+    get_content_area()->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
+
+    // Footer: the Command Center link (only when installed) and Close.
+    commandCenter.set_relief(Gtk::RELIEF_NONE);
+    commandCenter.set_margin_start(12);
+    addClass(commandCenter, "lt-link");
+    commandCenter.set_no_show_all(true);
+    commandCenter.signal_clicked().connect([this] {
+        std::string err;
+        if (!openCommandCenterTerminalPage(&err)) status.set_text("Could not open Command Center: " + err);
+    });
+    if (auto* bar = dynamic_cast<Gtk::ButtonBox*>(get_action_area())) {
+        bar->set_layout(Gtk::BUTTONBOX_END);
+        bar->pack_start(commandCenter, Gtk::PACK_SHRINK);
+        bar->set_child_secondary(commandCenter, true);
+    }
+    if (commandCenterInstalled()) commandCenter.show();
+    get_content_area()->show_all();
+    if (commandCenterInstalled()) commandCenter.show();
+}
+
+bool SettingsDialog::commandCenterShown() const { return commandCenter.get_visible() && commandCenter.get_child_visible(); }
+
+void SettingsDialog::syncChoices() {
+    syncingUi_ = true;
+    for (auto& c : choices_) {
+        const std::string id = c.first->get_active_id();
+        for (auto& b : c.second)
+            if (b.second->get_active() != (b.first == id)) b.second->set_active(b.first == id);
+        // The monitor case only applies to looks that have one.
+    }
+    for (auto& s : switches_)
+        if (s.second->get_active() != s.first->get_active()) s.second->set_active(s.first->get_active());
+    for (auto& c : choices_)
+        if (c.first == &frame)
+            for (auto& b : c.second) b.second->set_sensitive(frame.get_sensitive());
+    syncingUi_ = false;
+}
+
+void SettingsDialog::autoSave() {
+    if (loading_ || !userEdited_) return;
+    autoSaveTimer_.disconnect();
+    autoSaveTimer_ = Glib::signal_timeout().connect(
+        [this] {
+            flushAutoSave();
+            return false;
+        },
+        250);
+}
+
+void SettingsDialog::flushAutoSave() {
+    autoSaveTimer_.disconnect();
+    if (!userEdited_) return;
+    userEdited_ = false;
+    // Tests point settingsFile at /dev/null so nothing is written.
+    if (!Glib::file_test(win_.settingsFile, Glib::FILE_TEST_EXISTS) ||
+        Glib::file_test(win_.settingsFile, Glib::FILE_TEST_IS_REGULAR)) {
+    } else {
+        return;
+    }
+    std::string err, warn;
+    if (!saveSettings(options(), win_.settingsFile, &err, &warn)) {
+        savedNote.set_text("Not saved: " + err);
+    } else if (!warn.empty()) {
+        autoSaveWarning_ = warn;
+        savedNote.set_text("Warning: " + warn + ". Saved.");
+    } else {
+        savedNote.set_text("Changes apply right away and are saved automatically.");
+    }
+    win_.noteSettingsWritten();
+}
+
+
+// ---- live reload of settings.ini and profiles/ ----
+
+namespace {
+// Every open window of this process (one per process in normal use; the tests open several).
+std::vector<TerminalWindow*>& openWindows() {
+    static std::vector<TerminalWindow*> w;
+    return w;
+}
+
+std::string readOrEmpty(const std::string& path) {
+    try {
+        return Glib::file_get_contents(path);
+    } catch (const Glib::Error&) {
+        return std::string("\x01missing");
+    }
+}
+}  // namespace
+
+std::string TerminalWindow::diskFingerprint() const {
+    std::string fp = readOrEmpty(settingsFile);
+    const std::string dir = Glib::path_get_dirname(settingsFile) + "/profiles";
+    std::vector<std::string> names;
+    if (GDir* d = g_dir_open(dir.c_str(), 0, nullptr)) {
+        while (const char* n = g_dir_read_name(d)) names.push_back(n);
+        g_dir_close(d);
+    }
+    std::sort(names.begin(), names.end());
+    for (const auto& n : names) fp += "\x02" + n + "\x03" + readOrEmpty(dir + "/" + n);
+    return fp;
+}
+
+void TerminalWindow::startSettingsMonitor() {
+    const std::string dir = Glib::path_get_dirname(settingsFile);
+    g_mkdir_with_parents(dir.c_str(), 0700);
+    seenFingerprint_ = diskFingerprint();
+    auto watch = [this](const std::string& path, Glib::RefPtr<Gio::FileMonitor>& mon) {
+        if (mon) return;
+        try {
+            // Directory monitors see the rename() of an atomic write (a file monitor loses the
+            // file after it is replaced).
+            mon = Gio::File::create_for_path(path)->monitor_directory(Gio::FILE_MONITOR_WATCH_MOVES);
+            mon->signal_changed().connect(sigc::mem_fun(*this, &TerminalWindow::onConfigDirChanged));
+        } catch (const Glib::Error& e) {
+            mon.reset();
+        }
+    };
+    watch(dir, dirMonitor_);
+    watch(dir + "/profiles", profilesMonitor_);
+}
+
+void TerminalWindow::onConfigDirChanged(const Glib::RefPtr<Gio::File>& file, const Glib::RefPtr<Gio::File>& other,
+                                        Gio::FileMonitorEvent) {
+    const std::string base = Glib::path_get_basename(settingsFile);
+    auto interesting = [&](const Glib::RefPtr<Gio::File>& f) {
+        if (!f) return false;
+        const std::string n = f->get_basename();
+        const std::string parent = f->get_parent() ? f->get_parent()->get_basename() : std::string();
+        return n == base || n == "profiles" || parent == "profiles";
+    };
+    if (!interesting(file) && !interesting(other)) return;
+    // Debounce: an atomic write reports several events.
+    reloadTimer_.disconnect();
+    reloadTimer_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalWindow::onReloadDue), 130);
+}
+
+bool TerminalWindow::onReloadDue() {
+    if (!profilesMonitor_) startSettingsMonitor();  // profiles/ may have been created meanwhile
+    // A change made in a settings dialog but not yet auto-saved is newer than this event:
+    // save it first (it becomes the file content, so nothing is reloaded for our own write).
+    for (TerminalWindow* w : openWindows())
+        if (w->settings_ && Glib::path_get_dirname(w->settingsFile) == Glib::path_get_dirname(settingsFile))
+            w->settings_->flushAutoSave();
+    const std::string fp = diskFingerprint();
+    if (fp == seenFingerprint_) return false;  // our own write, or nothing that matters changed
+    seenFingerprint_ = fp;
+    for (TerminalWindow* w : openWindows()) {
+        if (Glib::path_get_dirname(w->settingsFile) == Glib::path_get_dirname(settingsFile)) w->reloadFromDisk();
+    }
+    return false;
+}
+
+void TerminalWindow::noteSettingsWritten() {
+    // Called after this process writes settings.ini: remember it so the monitor ignores it.
+    for (TerminalWindow* w : openWindows())
+        if (Glib::path_get_dirname(w->settingsFile) == Glib::path_get_dirname(settingsFile))
+            w->seenFingerprint_ = w->diskFingerprint();
+}
+
+void TerminalWindow::reloadFromDisk() {
+    std::vector<std::string> warnings;
+    reloadCustomProfiles(&warnings);
+
+    ViewOptions fresh;  // defaults, then the file
+    std::string text;
+    try {
+        text = Glib::file_get_contents(settingsFile);
+    } catch (const Glib::Error&) {
+    }
+    const SettingsValues s = parseSettingsIni(text);
+    if (s.hasProfile) fresh.profile = s.profile;
+    if (!findProfile(fresh.profile)) fresh.profile = kDefaultProfile;
+    if (s.hasFont) fresh.fontFamily = s.fontFamily;
+    if (s.hasFontPx) fresh.fontPx = s.fontPx;
+    if (s.hasEffectsQuality) fresh.effectsQuality = s.effectsQuality;
+    if (s.hasEffectsIntensity) fresh.effectsIntensity = s.effectsIntensity;
+    if (s.hasScrollback) fresh.scrollbackLines = s.scrollbackLines;
+    if (s.hasFrame) fresh.tube.frame = s.frame;
+    if (s.hasScrollbar) fresh.scrollbar = s.scrollbar;
+    if (s.hasConfirmPaste) fresh.confirmPaste = s.confirmPaste;
+    if (s.hasCrtAnimation) fresh.crtAnimation = s.crtAnimation;
+
+    if (settings_ && settings_->autoSaveTimer_.connected()) settings_->flushAutoSave();
+
+    TerminalView* v = view_.get();
+    const std::string currentProfile = v ? v->profile().id : opts_.profile;
+    const bool customChanged = isCustomProfileId(currentProfile);
+    applySettings(fresh);
+    if (v) {
+        // A custom profile edited on disk: show its new values.
+        if (customChanged && v->profile().id == fresh.profile) v->setProfile(fresh.profile);
+        v->applyLiveExtras(s.hasCursorShape ? s.cursorShape : v->options().cursorShape,
+                           s.hasCursorBlink ? s.cursorBlink : v->options().cursorBlink,
+                           s.hasEffects ? (s.effects ? 1 : 0) : v->options().effects,
+                           s.hasWordChars ? s.wordChars : v->options().wordChars);
+        if (s.hasMenubar) setMenubarShown(s.menubar, false);
+        v->commitScrollbackLimit();
+    }
+    opts_.profile = fresh.profile;
+    ++externalReloads_;
+
+    if (settings_) {
+        ViewOptions cur = opts_;
+        if (v) {
+            cur = v->options();
+            cur.profile = v->profile().id;
+        }
+        settings_->fillProfiles(cur.profile);
+        settings_->load(cur);
+    }
+    syncMenus();
 }
 
 }  // namespace lterm

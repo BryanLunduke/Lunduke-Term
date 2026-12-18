@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "profile_editor.hpp"
 
+#include "settings_style.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -93,6 +95,9 @@ std::string fontsText(const Profile& p) {
 
 ProfileEditor::ProfileEditor(Gtk::Window& parent, const Profile& p)
     : Gtk::Dialog("Edit profile: " + p.label, parent, true), base_(p) {
+    // Same look as the restyled settings dialog (rounded cards, theme colours).
+    installSettingsStyle();
+    get_style_context()->add_class("lt-settings");
     add_button("_Cancel", Gtk::RESPONSE_CANCEL);
     add_button("_Save", Gtk::RESPONSE_OK);
     set_default_response(Gtk::RESPONSE_OK);

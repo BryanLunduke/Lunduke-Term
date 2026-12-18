@@ -797,7 +797,10 @@ static void testDeleteSavedDefault() {
     d->confirmDeleteHook = [](const std::string&) { return true; };
     d->deleteProfile.clicked();
     pump(100);
-    CHECK(fileText(ini) == text);
+    // Auto-save: copying made "Other" the look in use and the saved default, so deleting it
+    // puts the saved default back to amber (the keys the dialog does not own are kept).
+    CHECK(fileText(ini).find("profile=amber") != std::string::npos &&
+          fileText(ini).find("keep=yes") != std::string::npos);
     // Delete the saved default: settings.ini says amber again, the rest is kept.
     d->profile.set_active_id("custom:Saved");
     pump(100);

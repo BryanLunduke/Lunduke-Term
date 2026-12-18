@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lterm {
@@ -117,6 +118,24 @@ private:
     void dropConfirmDialog();
     bool closeConfirmed_ = false;
     void closeLater();
+    // Live reload of settings.ini and profiles/ (another program or window changed them).
+    void startSettingsMonitor();
+    void onConfigDirChanged(const Glib::RefPtr<Gio::File>& file, const Glib::RefPtr<Gio::File>& other,
+                            Gio::FileMonitorEvent type);
+    bool onReloadDue();
+    void reloadFromDisk();
+
+    std::string diskFingerprint() const;
+    Glib::RefPtr<Gio::FileMonitor> dirMonitor_, profilesMonitor_;
+    sigc::connection reloadTimer_;
+    std::string seenFingerprint_;
+public:
+    // Tests: how many external reloads were applied to this window.
+    int externalReloads() const { return externalReloads_; }
+    void reloadFromDiskForTest() { reloadFromDisk(); }
+    void noteSettingsWritten();
+private:
+    int externalReloads_ = 0;
     void finishClose();
     void buildMenubar();
     void syncMenus();
@@ -164,6 +183,7 @@ private:
 class SettingsDialog : public Gtk::Dialog {
 public:
     SettingsDialog(TerminalWindow& win, const ViewOptions& current);
+    ~SettingsDialog() override { autoSaveTimer_.disconnect(); }
     ViewOptions options() const;  // what the controls say
     void load(const ViewOptions& o);
     // Controls (public for the tests).
@@ -175,7 +195,13 @@ public:
     // I10: one slider for every CRT effect (0-100 %), and the I2 warm-up / power-off animation.
     Gtk::Scale intensity{Gtk::ORIENTATION_HORIZONTAL};
     Gtk::CheckButton crtAnimation{"CRT warm-up and power-off animation"};
+    // Hidden: settings are saved as they change now (auto-save). Kept so the tests' clicks and
+    // the explicit save still work.
     Gtk::Button save{"Save as default"};
+    Gtk::Label savedNote;  // "Changes are saved automatically." / a save error
+    // "More settings in Command Center...": shown only when lcos-settings is installed.
+    Gtk::Button commandCenter{"More settings in Command Center…"};
+    bool commandCenterShown() const;
     Gtk::Label status;
     Gtk::Label scrollbackNote;  // review item 4: memory per tab when the scrollback is full
     void updateScrollbackNote();
@@ -196,6 +222,18 @@ public:
 
 private:
     void changed();
+    void buildUi();
+    void syncChoices();
+    void autoSave();
+    void flushAutoSave();  // writes a pending automatic save now
+    sigc::connection autoSaveTimer_;
+    bool userEdited_ = false;
+    std::string autoSaveWarning_;  // a corrupt-file warning from an automatic save, shown by the next explicit save
+    // Live reload: the settings dialog shows what the window uses now.
+    friend class TerminalWindow;
+    std::vector<std::pair<Gtk::ComboBoxText*, std::vector<std::pair<std::string, Gtk::RadioButton*>>>> choices_;
+    std::vector<std::pair<Gtk::CheckButton*, Gtk::Switch*>> switches_;
+    bool syncingUi_ = false;
     void updateFrameSensitivity();
     // M6 item 3: with no size override the field shows the size the profile (and font) uses;
     // a profile change drops the override and shows the new profile's size.

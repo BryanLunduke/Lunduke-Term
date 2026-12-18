@@ -2227,6 +2227,21 @@ void TerminalView::applyScrollbackLimit(size_t want) {
     requestFrame();
 }
 
+void TerminalView::applyLiveExtras(const std::string& cursorShape, bool cursorBlink, int effects,
+                                   const std::string& wordChars) {
+    opts_.cursorShape = cursorShape;
+    opts_.cursorBlink = cursorBlink;
+    opts_.wordChars = wordChars;
+    sel_.setWordChars(wordChars);
+    if (effects != opts_.effects) {
+        opts_.effects = effects;
+        setEffects(effects < 0 ? profile_.effects : effects != 0);
+    }
+    applyColors();
+    updateBlink();
+    requestFrame();
+}
+
 void TerminalView::setFrame(int frame) {
     opts_.tube.frame = frame;
     setProfile(profile_.id);  // re-applies the tube overrides
