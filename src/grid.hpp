@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -16,11 +17,153 @@ struct Color8 {
     bool operator!=(const Color8& o) const { return !(*this == o); }
 };
 
+// UTF-8 cell payload. Most cells are one ASCII byte or a short grapheme, so the bytes live
+// inline (no heap). Longer clusters (ZWJ emoji, long combining sequences) spill to the heap.
+class CellText {
+public:
+    static constexpr uint8_t kInline = 15;
+
+    CellText() { inl_[0] = 0; }
+    CellText(const char* s) { assign(s, s ? std::strlen(s) : 0); }
+    CellText(const std::string& s) { assign(s.data(), s.size()); }
+    CellText(const CellText& o) { copyFrom(o); }
+    CellText(CellText&& o) noexcept { moveFrom(o); }
+    ~CellText() { release(); }
+
+    CellText& operator=(const CellText& o) {
+        if (this != &o) {
+            release();
+            copyFrom(o);
+        }
+        return *this;
+    }
+    CellText& operator=(CellText&& o) noexcept {
+        if (this != &o) {
+            release();
+            moveFrom(o);
+        }
+        return *this;
+    }
+    CellText& operator=(const char* s) {
+        assign(s, s ? std::strlen(s) : 0);
+        return *this;
+    }
+    CellText& operator=(const std::string& s) {
+        assign(s.data(), s.size());
+        return *this;
+    }
+
+    const char* data() const { return heap_ ? ptr_ : inl_; }
+    const char* c_str() const { return data(); }
+    size_t size() const { return len_; }
+    bool empty() const { return len_ == 0; }
+    char operator[](size_t i) const { return data()[i]; }
+    const char* begin() const { return data(); }
+    const char* end() const { return data() + len_; }
+    std::string str() const { return std::string(data(), len_); }
+    operator std::string() const { return str(); }
+    bool inlined() const { return !heap_; }
+
+    void clear() {
+        release();
+        heap_ = false;
+        len_ = 0;
+        inl_[0] = 0;
+    }
+    void assign(const char* s, size_t n) {
+        if (n <= kInline) {
+            release();
+            heap_ = false;
+            len_ = static_cast<uint8_t>(n);
+            if (n) std::memcpy(inl_, s, n);
+            inl_[n] = 0;
+            return;
+        }
+        if (!heap_ || cap_ < n + 1) {
+            release();
+            cap_ = n + 1;
+            ptr_ = new char[cap_];
+            heap_ = true;
+        }
+        std::memcpy(ptr_, s, n);
+        ptr_[n] = 0;
+        len_ = static_cast<uint16_t>(n > 65535 ? 65535 : n);
+    }
+    void pushByte(char c) {
+        const size_t n = len_;
+        if (!heap_ && n < kInline) {
+            inl_[n] = c;
+            inl_[n + 1] = 0;
+            len_ = static_cast<uint8_t>(n + 1);
+            return;
+        }
+        std::string tmp(data(), n);
+        tmp.push_back(c);
+        assign(tmp.data(), tmp.size());
+    }
+
+    bool operator==(const CellText& o) const { return len_ == o.len_ && std::memcmp(data(), o.data(), len_) == 0; }
+    bool operator!=(const CellText& o) const { return !(*this == o); }
+    bool operator==(const char* s) const {
+        const size_t n = s ? std::strlen(s) : 0;
+        return len_ == n && (n == 0 || std::memcmp(data(), s, n) == 0);
+    }
+    bool operator!=(const char* s) const { return !(*this == s); }
+    bool operator==(const std::string& s) const { return len_ == s.size() && std::memcmp(data(), s.data(), len_) == 0; }
+    bool operator!=(const std::string& s) const { return !(*this == s); }
+
+private:
+    void release() {
+        if (heap_) {
+            delete[] ptr_;
+            ptr_ = nullptr;
+            heap_ = false;
+            cap_ = 0;
+        }
+    }
+    void copyFrom(const CellText& o) {
+        heap_ = false;
+        cap_ = 0;
+        ptr_ = nullptr;
+        assign(o.data(), o.len_);
+    }
+    void moveFrom(CellText& o) {
+        heap_ = o.heap_;
+        len_ = o.len_;
+        cap_ = o.cap_;
+        if (o.heap_) {
+            ptr_ = o.ptr_;
+            o.ptr_ = nullptr;
+            o.heap_ = false;
+            o.cap_ = 0;
+        } else {
+            std::memcpy(inl_, o.inl_, static_cast<size_t>(o.len_) + 1);
+        }
+        o.len_ = 0;
+        o.inl_[0] = 0;
+    }
+
+    bool heap_ = false;
+    uint16_t len_ = 0;
+    uint16_t cap_ = 0;
+    union {
+        char inl_[kInline + 1];
+        char* ptr_;
+    };
+};
+
+inline bool operator==(const char* a, const CellText& b) { return b == a; }
+inline bool operator==(const std::string& a, const CellText& b) { return b == a; }
+inline std::string& operator+=(std::string& s, const CellText& t) {
+    s.append(t.data(), t.size());
+    return s;
+}
+
 // SGR underline. Drawn by the painter; None is the only style that is not a line.
 enum class Underline : uint8_t { None = 0, Single, Double, Curly, Dotted, Dashed };
 
 struct Cell {
-    std::string text;  // UTF-8, empty = blank
+    CellText text;  // UTF-8, empty = blank
     Color8 fg{208, 208, 208};
     Color8 bg{0, 0, 0};
     bool bold = false;

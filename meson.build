@@ -62,8 +62,9 @@ effects_lib = static_library('lterm-effects',
   link_whole : cpu_effects_lib,
   dependencies : [pangocairo_dep, threads_dep, fontconfig_dep, glib_dep])
 
-gl_lib = static_library('lterm-gl', 'src/gl_effects.cpp', 'src/gl_pipeline.cpp',
-  link_with : effects_lib, dependencies : [epoxy_dep, egl_dep])
+gl_lib = static_library('lterm-gl', 'src/gl_effects.cpp', 'src/gl_pipeline.cpp', 'src/shader_cache.cpp',
+  'src/gpu_grid.cpp',
+  link_with : effects_lib, dependencies : [epoxy_dep, egl_dep, pangocairo_dep])
 
 vterm_lib = static_library('lterm-vterm', 'src/vterm_session.cpp', 'src/selection.cpp', 'src/search.cpp',
   link_with : effects_lib, dependencies : [gv_dep, util_dep, pangocairo_dep])
@@ -238,3 +239,11 @@ wave1_ui_exe = executable('wave1_ui_test', 'tests/wave1_ui_test.cpp', gui_srcs,
 test('wave1-ui', wave1_ui_exe, env : view_env, timeout : 120, is_parallel : false)
 test('instance', find_program('sh'), args : [files('tests/instance_test.sh'), lterm_exe],
   env : view_env, timeout : 90, is_parallel : false)
+test('wave2', executable('wave2_test', 'tests/wave2_test.cpp',
+  include_directories : inc, link_with : [vterm_lib, effects_lib, gl_lib],
+  dependencies : [gv_dep, pangocairo_dep, epoxy_dep, threads_dep]),
+  timeout : 90, env : test_env)
+wave2_ui_exe = executable('wave2_ui_test', 'tests/wave2_ui_test.cpp', gui_srcs,
+  include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
+test('wave2-ui', wave2_ui_exe, env : view_env, timeout : 120, is_parallel : false)

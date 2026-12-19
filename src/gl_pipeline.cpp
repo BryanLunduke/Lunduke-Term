@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "gl_pipeline.hpp"
 #include "gl_shaders.hpp"
+#include "shader_cache.hpp"
 
 #include <epoxy/gl.h>
 
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace lterm {
 
@@ -47,9 +49,13 @@ GlPipeline::~GlPipeline() = default;
 
 namespace {
 long gProgramsCompiled = 0;
+long gShaderCacheHits = 0;
+long gShaderCacheMisses = 0;
 }
 
 long GlPipeline::programsCompiled() { return gProgramsCompiled; }
+long GlPipeline::shaderCacheHits() { return gShaderCacheHits; }
+long GlPipeline::shaderCacheMisses() { return gShaderCacheMisses; }
 
 namespace {
 long gUniformLookups = 0;
@@ -131,15 +137,36 @@ unsigned GlPipeline::compile(const char* fsBody) {
         }
         return s;
     };
+    const std::string frag = std::string(glsl::kCommon) + fsBody;
+    const auto* rend = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const auto* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const std::string key =
+        shaderCacheKey(glsl::kVertex, frag, rend ? rend : "?", ver ? ver : "?");
+    GLuint p = glCreateProgram();
+    ++gProgramsCompiled;
+    unsigned fmt = 0;
+    std::vector<uint8_t> bin;
+    if (shaderCacheLoad(key, fmt, bin) && epoxy_has_gl_extension("GL_ARB_get_program_binary")) {
+        glProgramBinary(p, fmt, bin.data(), static_cast<GLsizei>(bin.size()));
+        GLint okl = 0;
+        glGetProgramiv(p, GL_LINK_STATUS, &okl);
+        if (okl) {
+            ++gShaderCacheHits;
+            return p;
+        }
+        shaderCacheInvalidate(key);
+        glDeleteProgram(p);
+        p = glCreateProgram();
+    }
+    ++gShaderCacheMisses;
     GLuint vs = shader(GL_VERTEX_SHADER, glsl::kVertex);
-    GLuint fs = shader(GL_FRAGMENT_SHADER, std::string(glsl::kCommon) + fsBody);
+    GLuint fs = shader(GL_FRAGMENT_SHADER, frag);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
+        glDeleteProgram(p);
         return 0;
     }
-    GLuint p = glCreateProgram();
-    ++gProgramsCompiled;
     glAttachShader(p, vs);
     glAttachShader(p, fs);
     glLinkProgram(p);
@@ -153,6 +180,17 @@ unsigned GlPipeline::compile(const char* fsBody) {
         error_ += std::string("program link: ") + log;
         glDeleteProgram(p);
         return 0;
+    }
+    if (epoxy_has_gl_extension("GL_ARB_get_program_binary")) {
+        GLint n = 0;
+        glGetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &n);
+        if (n > 0) {
+            std::vector<uint8_t> out(static_cast<size_t>(n));
+            GLenum bfmt = 0;
+            GLsizei wrote = 0;
+            glGetProgramBinary(p, n, &wrote, &bfmt, out.data());
+            if (wrote > 0) shaderCacheSave(key, bfmt, out.data(), static_cast<size_t>(wrote));
+        }
     }
     return p;
 }
@@ -201,7 +239,7 @@ void GlPipeline::releaseSized() {
 }
 
 void GlPipeline::freeSized() {
-    for (unsigned* f : {&fboDownPlain_, &fboDown_, &fboBloomB_, &fboBurn_[0], &fboBurn_[1], &fboStatic_, &fboOut_,
+    for (unsigned* f : {&fboSrc_, &fboDownPlain_, &fboDown_, &fboBloomB_, &fboBurn_[0], &fboBurn_[1], &fboStatic_, &fboOut_,
                         &fboFrameBase_, &fboFrameRefl_, &fboFrame_}) {
         if (*f) {
             glDeleteFramebuffers(1, f);
@@ -228,6 +266,7 @@ void GlPipeline::resize(int width, int height) {
     // M6 item 6: the source is uploaded from an 8-bit Cairo image (glTexSubImage2D, GL_UNSIGNED_BYTE), so
     // an 8-bit texture holds it exactly; a half-float one cost 4 more bytes per pixel (4 MB at 1280x800).
     texSrc_ = makeTex(w_, h_, GL_RGBA8, true, false);
+    fboSrc_ = makeFbo(texSrc_);
     texDownPlain_ = makeTex(hw_, hh_, kSizedFmt, true, false);  // downsample, kept so a later band can update it
     texDown_ = makeTex(hw_, hh_, kSizedFmt, true, false);       // bloom result
     texBloomB_ = makeTex(hw_, hh_, kSizedFmt, true, false);
@@ -328,7 +367,7 @@ void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, f
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
-    if (rowEnd > rowBegin) {
+    if (px && rowEnd > rowBegin) {
         // 8-bit rows straight into the RGBA8 source texture; shaders sample it as c / 255.
         glBindTexture(GL_TEXTURE_2D, texSrc_);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -420,6 +459,21 @@ void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, f
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
     haveSource_ = true;
+}
+
+void GlPipeline::updateSourceFromTexture(unsigned srcTex, float timeMs) {
+    if (!ok_ || !texSrc_ || !srcTex) return;
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    unsigned srcFbo = 0;
+    glGenFramebuffers(1, &srcFbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboSrc_);
+    glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+    glDeleteFramebuffers(1, &srcFbo);
+    updateSource(nullptr, 0, PixelOrder::RGBA, timeMs, 0, -1);
 }
 
 void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {

@@ -147,7 +147,7 @@ int main() {
         std::string all;
         for (int r = 0; r < rg.rows; ++r) {
             for (int c = 0; c < rg.cols; ++c) {
-                const std::string& t = rg.at(r, c).text;
+                const CellText& t = rg.at(r, c).text;
                 for (unsigned char ch : t)
                     if (ch < 0x20 || ch >= 0x80) ++bad;  // only ASCII was fed
             }

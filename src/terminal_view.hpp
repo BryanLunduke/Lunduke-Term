@@ -3,6 +3,7 @@
 
 #include "cpu_effects.hpp"
 #include "gl_pipeline.hpp"
+#include "gpu_grid.hpp"
 #include "grid_painter.hpp"
 #include "profiles.hpp"
 #include "effects_governor.hpp"
@@ -91,6 +92,7 @@ struct ViewStats {
     std::vector<double> paintMs, effectsSourceMs, tickMs;
     double finalTickIntervalMs = 0;  // governor state on exit
     long probesDeferred = 0;         // M5: due probe polls skipped while hidden/unfocused
+    long interactiveFrames = 0;      // Wave 2: content frames flushed for keystroke echo
 };
 
 // M4 item 4: what one view holds in memory (for --stats-every), all in bytes unless counts.
@@ -254,7 +256,11 @@ public:
     // Test hooks: the last composed grid (what is painted), the pause state.
     const Grid& shownGrid() const { return cur_; }
     bool windowVisible() const { return visible_; }
-    bool animating() const { return tick_.connected(); }
+    bool animating() const { return animTickOn_; }
+    bool frameClockActive() const { return frameTickId_ != 0; }
+    long interactiveFrames() const { return stats_.interactiveFrames; }
+    long surfaceAllocs() const { return surfaceAllocs_; }
+    bool gpuAtlasLive() const { return gpu_ && gpu_->ok(); }
     bool terminalHasFocus() const;
     // M3 governor (see effects_governor.hpp). Test hooks: the governor (probe delays), extra
     // cost added to every measured effects frame (simulates a slow renderer).
@@ -341,10 +347,14 @@ private:
     void allocateSurfaces();
     void syncCpuOutput();     // out_ exists only while the C++ renderer is selected
     bool updateContent();      // grid -> source image, changed rows only; true if anything changed
-    void requestFrame();       // capped content frame
+    void requestFrame(bool interactive = false);  // capped content frame; interactive bypasses the CRT 30 fps cap
     void onFrameTimer();
     void updateAnimation();    // start/stop the effects tick
     bool onTick();
+    bool onFrameClock(const Glib::RefPtr<Gdk::FrameClock>& clock);
+    void ensureFrameClock();
+    void stopFrameClock();
+    void applyPendingResize();
     double nowMs() const;
     bool animationWanted() const;
     bool probeWanted() const;
@@ -382,6 +392,8 @@ private:
     std::string glRenderer_, glError_;
     std::unique_ptr<CpuEffects> cpu_;
     std::unique_ptr<GlPipeline> glPipe_;
+    std::unique_ptr<GpuGridRenderer> gpu_;
+    bool gpuDirty_ = true;
     bool glParamsStale_ = false;
     // M2 effects quality: the profile's parameters after applyEffectsQuality().
     EffectParams fx_;
@@ -418,7 +430,16 @@ private:
     double lastContentMs_ = -1e9;
     double lastFrameMs_ = -1e9;
     bool active_ = true, visible_ = true;
-    sigc::connection io_, ptyIdle_, tick_, frameTimer_;
+    sigc::connection io_, ptyIdle_;
+    guint frameTickId_ = 0;
+    bool animTickOn_ = false;
+    bool interactiveEcho_ = false;
+    double interactiveUntilMs_ = -1e9;
+    double lastAnimTickMs_ = -1e9;
+    bool resizePending_ = false;
+    int pendingLw_ = 0, pendingLh_ = 0;
+    sigc::connection resizeTimer_;
+    long surfaceAllocs_ = 0;
     gint64 t0_ = 0;
     // Checkpoint B state
     int scrollOffset_ = 0;

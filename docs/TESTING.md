@@ -26,6 +26,8 @@ xvfb-run -a -s "-screen 0 1280x1024x24" meson test -C build --print-errorlogs
 | `wave1` | libghostty-vt 1.1.0, byte-capped scrollback, regex/whole-word search, export, link hit-testing | no |
 | `wave1-ui` | lazy GL skip, search toggles, right-click link menu, save scrollback; skips without `$DISPLAY` | yes |
 | `instance` | single-instance CLI forwarding and `--standalone`; skips without `$DISPLAY` | yes |
+| `wave2` | inline cell storage, incremental scrollback reads, shader cache key/fallback, GPU glyph atlas packing and CPU parity | no (EGL) |
+| `wave2-ui` | instant keystroke echo, frame-clock idle stop, resize coalescing, plain/modern skip GL; skips without `$DISPLAY` | yes |
 
 Sanitizer build (what the CI `sanitizers` job runs):
 
