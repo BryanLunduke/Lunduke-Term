@@ -8,6 +8,8 @@
 #include "profiles.hpp"
 #include "effects_governor.hpp"
 #include "search.hpp"
+#include "fun_effects.hpp"
+#include "retro_audio.hpp"
 #include "vterm_session.hpp"
 
 #include <gtkmm.h>
@@ -71,6 +73,15 @@ struct ViewOptions {
     bool crtAnimation = true;
     bool menubar = true;      // the window's menubar (View > Show Menubar)
     double fontScale = 1.0;   // --zoom: multiplies the font size (and the window)
+    // Wave 3 Fun Factor. Audio stays off until the user turns it on.
+    bool retroAudio = false;
+    int retroVolume = 40;
+    std::string keyClick = "off";     // off | thock | model-m
+    std::string bellSound = "off";    // off | urgent | vt100 | apple-ii | synth
+    bool crtSounds = true;
+    bool channelStatic = true;
+    bool cursorTrail = false;
+    int screensaverMin = 0;           // 0 off, 5, 10, 15
 };
 
 // The Profile submenu (built-ins, then custom profiles; the current one checked) and the
@@ -261,6 +272,21 @@ public:
     long interactiveFrames() const { return stats_.interactiveFrames; }
     long surfaceAllocs() const { return surfaceAllocs_; }
     bool gpuAtlasLive() const { return gpu_ && gpu_->ok(); }
+    // Wave 3: degauss, channel static, trails, screensaver.
+    void applyFunOptions(const ViewOptions& o);
+    void startDegauss();
+    void startChannelStatic();
+    void noteUserActivity();
+    bool funAnimating() const { return fun_.animating(); }
+    bool degaussActive() const { return fun_.degaussActive(); }
+    bool channelStaticActive() const { return fun_.staticActive(); }
+    bool screensaverActive() const { return fun_.screensaverActive(); }
+    double degaussProgress() const { return fun_.degaussProgress(); }
+    double funNowMs() const { return nowMs(); }
+    FunEffects& fun() { return fun_; }
+    const FunEffects& fun() const { return fun_; }
+    void cellPixelOrigin(int& x, int& y, int& cellW, int& cellH) const;
+    sigc::signal<void> signalFunChanged;  // overlay should redraw / start ticking
     bool terminalHasFocus() const;
     // M3 governor (see effects_governor.hpp). Test hooks: the governor (probe delays), extra
     // cost added to every measured effects frame (simulates a slow renderer).
@@ -357,6 +383,7 @@ private:
     void applyPendingResize();
     double nowMs() const;
     bool animationWanted() const;
+    bool funTickWanted() const;
     bool probeWanted() const;
     void updateQuality();          // resolve effects-quality for the current renderer
     double baseTickIntervalMs() const;
@@ -503,6 +530,11 @@ private:
     // Async callbacks (clipboard requests) hold a weak_ptr to this; it expires in the
     // destructor, so a reply that arrives after the window closed is ignored.
     std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+    FunEffects fun_;
+    sigc::connection saverIdle_;
+    bool onSaverIdle();
+    void syncFunAudio();
+    void armScreensaverWatch();
 };
 
 }  // namespace lterm

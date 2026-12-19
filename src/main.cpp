@@ -136,6 +136,7 @@ const char kUsage[] =
     "  Ctrl+Shift+C / Ctrl+Shift+V   copy / paste (Shift+Insert pastes the primary selection)\n"
     "  Ctrl+Shift+E                  toggle the effects\n"
     "  Ctrl+Shift+P                  next profile\n"
+    "  Ctrl+Shift+D                  degauss the CRT\n"
     "  Shift+PgUp/PgDn/Home/End      scroll the scrollback\n"
     "  F11                           toggle fullscreen\n"
     "  Ctrl+= or Ctrl++ / Ctrl+-     font 1 px bigger / smaller (this window only, not saved)\n"
@@ -203,6 +204,14 @@ void loadSettings(lterm::ViewOptions& o) {
     if (s.hasEffectsIntensity) o.effectsIntensity = s.effectsIntensity;
     if (s.hasCrtAnimation) o.crtAnimation = s.crtAnimation;
     if (s.hasMenubar) o.menubar = s.menubar;
+    if (s.hasRetroAudio) o.retroAudio = s.retroAudio;
+    if (s.hasRetroVolume) o.retroVolume = s.retroVolume;
+    if (s.hasKeyClick) o.keyClick = s.keyClick;
+    if (s.hasBellSound) o.bellSound = s.bellSound;
+    if (s.hasCrtSounds) o.crtSounds = s.crtSounds;
+    if (s.hasChannelStatic) o.channelStatic = s.channelStatic;
+    if (s.hasCursorTrail) o.cursorTrail = s.cursorTrail;
+    if (s.hasScreensaver) o.screensaverMin = s.screensaverMin;
 }
 
 // An option as a separate argument (`--name value`) or, for a long option, `--name=value`.
