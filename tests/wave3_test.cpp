@@ -80,6 +80,32 @@ int main() {
     }
 
     {
+        RetroAudio& a = RetroAudio::instance();
+        a.setSilentForTest(false);
+        RetroAudioConfig c;
+        c.enabled = true;
+        c.volume = 40;
+        a.configure(c);
+        const int attempts1 = a.backendAttemptsForTest();
+        CHECK(attempts1 >= 1);
+        const bool loaded = a.backendLoadedForTest();
+        c.enabled = false;
+        a.configure(c);
+        CHECK(!a.backendAvailable());
+        CHECK(!a.backendLoadedForTest());
+        CHECK(a.queuedForTest() == 0);
+        c.enabled = true;
+        a.configure(c);
+        CHECK(a.backendAttemptsForTest() > attempts1);  // disable must not latch retry off
+        if (loaded) CHECK(a.backendAvailable());
+        c.enabled = false;
+        a.configure(c);
+        CHECK(!a.backendAvailable());
+        CHECK(!a.backendLoadedForTest());
+        std::printf("audio lifecycle: disable/re-enable attempts %d -> %d\n", attempts1, a.backendAttemptsForTest());
+    }
+
+    {
         FunEffects fx;
         CHECK(!fx.animating());
         fx.startDegauss(0);

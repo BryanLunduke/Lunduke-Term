@@ -48,6 +48,8 @@ public:
     // Tests: skip opening a device (always silent) or force a reopen attempt.
     void setSilentForTest(bool silent);
     int queuedForTest() const;
+    int backendAttemptsForTest() const { return backendAttempts_; }
+    bool backendLoadedForTest() const;
 
 private:
     RetroAudio();
@@ -63,6 +65,7 @@ private:
     bool silentTest_ = false;
     bool backendTried_ = false;
     bool backendOk_ = false;
+    int backendAttempts_ = 0;
     struct Impl;
     Impl* impl_ = nullptr;
 };

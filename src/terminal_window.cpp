@@ -277,6 +277,7 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     buildMenubar();
     menubar_.set_no_show_all(true);
     if (opts_.menubar) menubar_.show();
+    else menubar_.hide();
     // The CRT animation layer: drawn over the glass only while an animation runs, and never
     // takes input.
     animArea_.set_no_show_all(true);
@@ -661,6 +662,7 @@ void TerminalWindow::buildMenubar() {
     Gtk::Menu& help = topMenu(menubar_, "Help");
     item(help, "About Lunduke Terminal")->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showAbout));
     menubar_.show_all();
+    if (!opts_.menubar) menubar_.hide();
     syncMenus();
 }
 

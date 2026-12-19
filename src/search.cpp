@@ -431,14 +431,16 @@ std::vector<SearchMatch> SearchIndex::find(const LineSource& src, const std::str
         re = compileRegex(query, opt);
         if (!re) return out;
     }
-    const std::string q = opt.regex ? query : fold(query, caseSensitive_);
+    const std::string q = opt.regex ? query : fold(query, opt.caseSensitive);
     const int cols = src.cols();
     const long first = src.firstLine();
     // The part that is not cached (screen, the line wrapping onto it), read now.
+    // Regex matches against original case so [A-Z] works with Match case off.
+    const bool tailCase = opt.regex ? true : caseSensitive_;
     Chunk tail;
     long l = std::max(next_, first);
     tail.first = l;
-    while (l < src.endLine()) l = appendLogicalLine(src, l, src.endLine(), caseSensitive_, false, tail);
+    while (l < src.endLine()) l = appendLogicalLine(src, l, src.endLine(), tailCase, false, tail);
     // Newest first, so the cap keeps the newest matches (the ones Enter/Shift+Enter start from).
     std::vector<std::vector<SearchMatch>> parts;
     size_t total = 0;

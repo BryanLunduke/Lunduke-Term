@@ -73,7 +73,13 @@ int main(int argc, char** argv) {
         CHECK(w.searchRegex().get_label() == "Regex");
         w.searchRegex().set_active(true);
         w.searchEntry().set_text("(");
-        pump(200);
+        {
+            const gint64 deadline = g_get_monotonic_time() + 3000 * 1000;
+            auto ctx = Glib::MainContext::get_default();
+            while (g_get_monotonic_time() < deadline && w.searchStatus() != "Invalid regex") {
+                if (!ctx->iteration(false)) g_usleep(10000);
+            }
+        }
         CHECK(w.searchStatus() == "Invalid regex");
         w.searchRegex().set_active(false);
         w.searchEntry().set_text("example");

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Scrollback search over a LineSource (history + screen). Soft-wrapped lines are searched as one
 // logical line, so a match may continue on the next row. Case-insensitive search uses Unicode
-// case folding per cell (g_utf8_casefold).
+// case folding per cell (g_utf8_casefold). Regex search keeps the original case and lets the
+// engine apply G_REGEX_CASELESS, so character classes such as [A-Z] still work with Match case off.
 #pragma once
 
 #include "selection.hpp"

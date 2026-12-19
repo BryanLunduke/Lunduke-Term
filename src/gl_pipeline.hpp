@@ -58,6 +58,9 @@ public:
     // Effects tick into `fbo` (0 = default framebuffer) at (0,0,width,height). flipY for window
     // framebuffers (GtkGLArea); false for the internal FBO that readPixels() reads.
     void render(float timeMs, unsigned fbo, bool flipY);
+    // Same as render(), then scale-blit into `viewW` x `viewH` when the live GtkGLArea
+    // allocation is larger or smaller than the pipeline (mid-resize). Fills the whole viewport.
+    void renderToViewport(float timeMs, unsigned fbo, bool flipY, int viewW, int viewH);
     // Effects tick into the internal output FBO and read it back as RGBA8, row 0 = top. The output
     // texture/FBO are allocated on the first call (per size); the window never needs them.
     void renderToMemory(float timeMs, uint8_t* out);

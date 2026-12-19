@@ -126,6 +126,38 @@ int main(int argc, char** argv) {
 
     {
         ViewOptions o;
+        o.profile = "plain";
+        o.crtAnimation = false;
+        o.screensaverMin = 5;
+        o.command = {"/bin/sh", "-c", "sleep 0.4; printf 'COMPILE-LOG-LINE\\n'; exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(200);
+        CHECK(v);
+        if (v) {
+            v->fun().setScreensaverMinutes(5);
+            v->fun().noteActivity(v->funNowMs() - 5 * 60 * 1000.0);
+            CHECK(v->fun().idleDue(v->funNowMs()));
+            CHECK(waitFor([&] {
+                const Grid& g = v->shownGrid();
+                std::string t;
+                for (int r = 0; r < g.rows; ++r)
+                    for (int c = 0; c < g.cols; ++c)
+                        if (!g.at(r, c).text.empty()) t += g.at(r, c).text[0];
+                return t.find("COMPILE-LOG-LINE") != std::string::npos;
+            }, 4000));
+            CHECK(!v->fun().idleDue(v->funNowMs()));
+            CHECK(!v->screensaverActive());
+        }
+        w.hide();
+        pump(80);
+    }
+
+    {
+        ViewOptions o;
         o.profile = "vt100-white";
         o.crtAnimation = false;
         TerminalWindow w(o);

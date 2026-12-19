@@ -80,6 +80,17 @@ int main() {
         CHECK(findAll(s, "\xc3\xa4rger", false).size() == 1);  // ärger matches Ärger
         CHECK(findAll(s, "\xc3\xa4rger", true).empty());
         CHECK(findAll(s, "\xff\xfe", false).empty());  // invalid UTF-8 query
+        SearchOptions re;
+        re.regex = true;
+        re.caseSensitive = false;
+        VtermSession mix(3, 30);
+        mix.feed("Hello WORLD xyz");
+        CHECK(findAll(mix, "[A-Z]", re).size() >= 5);
+        SearchIndex idx;
+        idx.update(mix, true);  // regex cache stays case-sensitive
+        CHECK(idx.find(mix, "[A-Z]", re).size() >= 5);
+        CHECK(idx.find(mix, "[A-Z]+", re).size() >= 2);
+        CHECK(idx.find(mix, "[a-z]+", re).size() >= 3);
     }
     {
         // History beyond the limit is gone and is not found; a full 10000-line search is fast.
