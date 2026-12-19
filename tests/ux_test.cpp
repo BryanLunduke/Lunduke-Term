@@ -555,6 +555,151 @@ static void testRicherMenus() {
     std::printf("menus: %d profiles, intensity, effects, select all, new window, menubar ok\n", items);
 }
 
+// ---- LCOS#220: keyboard focus after toggling CRT Effects or the profile from a menu ----
+static std::string focusName(Gtk::Window& w) {
+    Gtk::Widget* f = w.get_focus();
+    if (!f) return "(none)";
+    return std::string(G_OBJECT_TYPE_NAME(f->gobj())) + (f->has_focus() ? "" : " (not focused)");
+}
+
+static void testMenuFocusRestored() {
+    ViewOptions o;
+    o.profile = "amber";
+    o.crtAnimation = false;
+    o.command = {"/bin/sh", "-c", "exec cat"};
+    TerminalWindow w(o);
+    w.settingsFile = "/dev/null";
+    w.set_default_size(800, 500);
+    w.show();
+    TerminalView* v = w.start();
+    CHECK(v);
+    if (!v) return;
+    pump(500);
+    v->grabTerminalFocus();
+    pump(100);
+    CHECK(v->terminalHasFocus());
+    auto rightClick = [&] {
+        v->testButton(true, 3, 150, 120);
+        v->testButton(false, 3, 150, 120);
+        pump(300);
+        CHECK(v->contextMenu().get_visible());
+    };
+    auto pickProfile = [&](Gtk::Menu& m, const char* id) {
+        for (Gtk::Widget* c : m.get_children())
+            if (auto* r = dynamic_cast<Gtk::RadioMenuItem*>(c))
+                if (r->get_label() == findProfile(id)->label) {
+                    r->activate();
+                    return;
+                }
+        CHECK(false);
+    };
+    // Right-click > CRT Effects, off and on again (the drawing widget is swapped each time).
+    for (int i = 0; i < 2; ++i) {
+        const bool was = v->effectsOn();
+        rightClick();
+        v->contextEffects().activate();
+        pump(200);
+        v->contextMenu().popdown();
+        pump(300);
+        CHECK(v->effectsOn() != was);
+        std::printf("focus after right-click CRT Effects %s: %s\n", was ? "off" : "on", focusName(w).c_str());
+        CHECK(v->terminalHasFocus());
+    }
+    // Right-click > Profile > plain (CRT to plain) and back to amber.
+    for (const char* id : {"plain", "amber"}) {
+        rightClick();
+        pickProfile(v->contextProfiles(), id);
+        pump(200);
+        v->contextMenu().popdown();
+        pump(300);
+        CHECK(v->profile().id == id);
+        std::printf("focus after right-click Profile %s: %s\n", id, focusName(w).c_str());
+        CHECK(v->terminalHasFocus());
+    }
+    // Menubar View > CRT Effects and Terminal > Profile keep the focus too.
+    Gtk::MenuItem* viewTop = nullptr;
+    Gtk::MenuItem* termTop = nullptr;
+    for (Gtk::Widget* c : w.menuBar().get_children())
+        if (auto* m = dynamic_cast<Gtk::MenuItem*>(c)) {
+            if (m->get_label() == "View") viewTop = m;
+            if (m->get_label() == "Terminal") termTop = m;
+        }
+    CHECK(viewTop && termTop && viewTop->get_submenu() && termTop->get_submenu());
+    if (viewTop && viewTop->get_submenu()) {
+        Gtk::Menu* vm = viewTop->get_submenu();
+        Gtk::MenuItem* fx = nullptr;
+        for (Gtk::Widget* c : vm->get_children())
+            if (auto* m = dynamic_cast<Gtk::MenuItem*>(c))
+                if (m->get_label().find("CRT Effects") != Glib::ustring::npos) fx = m;
+        CHECK(fx);
+        if (fx) {
+            const bool was = v->effectsOn();
+            viewTop->select();
+            pump(200);
+            fx->activate();
+            pump(200);
+            vm->popdown();
+            viewTop->deselect();
+            pump(300);
+            CHECK(v->effectsOn() != was);
+            std::printf("focus after menubar View > CRT Effects: %s\n", focusName(w).c_str());
+            CHECK(v->terminalHasFocus());
+            fx->activate();  // back
+            pump(300);
+            CHECK(v->effectsOn() == was);
+            CHECK(v->terminalHasFocus());
+        }
+    }
+    if (termTop && termTop->get_submenu()) {
+        Gtk::MenuItem* prof = nullptr;
+        termTop->get_submenu()->show_all();  // fillSubmenus() fills the Profile submenu when the menu shows
+        for (Gtk::Widget* c : termTop->get_submenu()->get_children())
+            if (auto* m = dynamic_cast<Gtk::MenuItem*>(c))
+                if (m->get_label() == "Profile") prof = m;
+        CHECK(prof && prof->get_submenu());
+        if (prof && prof->get_submenu()) {
+            termTop->select();
+            pump(200);
+            pickProfile(*prof->get_submenu(), "plain");
+            pump(200);
+            prof->get_submenu()->popdown();
+            termTop->get_submenu()->popdown();
+            termTop->deselect();
+            pump(300);
+            CHECK(v->profile().id == "plain");
+            std::printf("focus after menubar Terminal > Profile > plain: %s\n", focusName(w).c_str());
+            CHECK(v->terminalHasFocus());
+            v->setProfile("amber");
+            pump(200);
+        }
+    }
+    // Ctrl+Shift+E keeps the focus.
+    v->grabTerminalFocus();
+    pump(100);
+    {
+        const bool was = v->effectsOn();
+        GdkEventKey e = keyEv(GDK_KEY_E, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+        CHECK(v->testKey(&e));
+        pump(300);
+        CHECK(v->effectsOn() != was);
+        std::printf("focus after Ctrl+Shift+E: %s\n", focusName(w).c_str());
+        CHECK(v->terminalHasFocus());
+        v->setEffects(was);
+        pump(200);
+    }
+    // The Find bar keeps its focus when the profile or effects change underneath it.
+    w.showSearch();
+    pump(300);
+    Gtk::Widget* findFocus = w.get_focus();
+    CHECK(findFocus && !v->terminalHasFocus());
+    v->setProfile("plain");
+    pump(200);
+    v->setEffects(true);
+    pump(200);
+    std::printf("focus in Find bar after profile/effects change: %s\n", focusName(w).c_str());
+    CHECK(w.get_focus() == findFocus && !v->terminalHasFocus());
+}
+
 // ---- 1.1 (G14): drag and drop ----
 static void testDrop() {
     CHECK(droppedUrisText({"file:///tmp/a%20b.txt", "file:///tmp/it's"}) == "'/tmp/a b.txt' '/tmp/it'\\''s' ");
@@ -989,6 +1134,7 @@ int main(int argc, char** argv) {
     testPlainRenders("cpu");
     testSettingsFontPx();
     testRicherMenus();
+    testMenuFocusRestored();
     testDrop();
     {
         // The bell does not flash or beep unless a setting asks for it.
