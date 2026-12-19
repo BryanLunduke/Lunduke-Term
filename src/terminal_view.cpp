@@ -633,15 +633,27 @@ void TerminalView::chooseMode() {
     if (m != Mode::Cpu) cpu_.reset();  // frees ~45 MB of float buffers when not in use
     syncCpuOutput();
     const bool hadFocus = area_.has_focus() || (gl_ && gl_->has_focus());
+    // LCOS#220: while the right-click menu is up it holds the keyboard, so neither drawing
+    // widget has_focus(), although the terminal had the focus before the menu opened. The
+    // window still names that widget (or nothing, if it was hidden) as its focus widget, so
+    // give the keyboard back to the terminal unless another widget (the Find entry, say) has it.
+    bool menuTookFocus = false;
+    if (!hadFocus && menu_.get_visible()) {
+        Gtk::Widget* f = nullptr;
+        if (auto* top = dynamic_cast<Gtk::Window*>(get_toplevel())) f = top->get_focus();
+        menuTookFocus = !f || f == &area_ || (gl_ && f == static_cast<Gtk::Widget*>(gl_.get())) || f->is_ancestor(menu_) ||
+                        dynamic_cast<Gtk::MenuItem*>(f) != nullptr;
+    }
+    const bool refocus = hadFocus || menuTookFocus;
     mode_ = m;
     if (m == Mode::Gl && gl_) {
         gl_->show();
         area_.hide();
-        if (hadFocus || !get_realized()) gl_->grab_focus();
+        if (refocus || !get_realized()) gl_->grab_focus();
     } else {
         area_.show();
         if (gl_) gl_->hide();
-        if (hadFocus || !get_realized()) area_.grab_focus();
+        if (refocus || !get_realized()) area_.grab_focus();
         if (m != Mode::Gl) releaseGlArea();
     }
     effectsSourceStale_ = true;
