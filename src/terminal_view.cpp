@@ -122,35 +122,13 @@ TerminalView::TerminalView(const ViewOptions& opts)
         static_cast<TerminalView*>(self)->noteImPreedit(s && *s);
         g_free(s);
     }), this);
-    for (Gtk::Widget* w : {static_cast<Gtk::Widget*>(&area_), static_cast<Gtk::Widget*>(&gl_)}) {
-        w->set_can_focus(true);
-        w->set_no_show_all(true);  // chooseMode() shows exactly one of the two
-        w->add_events(Gdk::KEY_PRESS_MASK | Gdk::KEY_RELEASE_MASK | Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK |
-                      Gdk::POINTER_MOTION_MASK | Gdk::SCROLL_MASK | Gdk::SMOOTH_SCROLL_MASK);
-        w->signal_key_press_event().connect(sigc::mem_fun(*this, &TerminalView::onKey), false);
-        w->signal_key_release_event().connect(sigc::mem_fun(*this, &TerminalView::onKeyRelease), false);
-        w->signal_focus_in_event().connect([this](GdkEventFocus*) {
-            gtk_im_context_focus_in(im_);
-            return false;
-        });
-        w->signal_focus_out_event().connect([this](GdkEventFocus*) {
-            gtk_im_context_focus_out(im_);
-            return false;
-        });
-        w->signal_button_press_event().connect(sigc::mem_fun(*this, &TerminalView::onButtonPress), false);
-        w->signal_button_release_event().connect(sigc::mem_fun(*this, &TerminalView::onButtonRelease), false);
-        w->signal_motion_notify_event().connect(sigc::mem_fun(*this, &TerminalView::onMotion), false);
-        w->signal_scroll_event().connect(sigc::mem_fun(*this, &TerminalView::onScroll), false);
-        w->set_hexpand(true);
-        w->set_vexpand(true);
-        pack_start(*w, true, true);
-    }
+    wireDrawWidget(area_);
+    pack_start(area_, true, true);
     // M3 governor: an effects frame's cost is the process CPU time of a frame-clock paint cycle
     // in which this view drew (before-paint .. after-paint: layout, the effects pass with
     // llvmpipe's or the C++ fallback's threads, GtkGLArea's readback, the blit), minus the
     // source upload. Parsing terminal output and painting glyphs happen outside it.
     area_.signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onPaintBegin), false);
-    gl_.signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onPaintBegin), false);
     signal_realize().connect([this] {
         if (Gtk::Widget* top = get_toplevel())
             if (top->get_window()) gtk_im_context_set_client_window(im_, top->get_window()->gobj());
@@ -169,12 +147,12 @@ TerminalView::TerminalView(const ViewOptions& opts)
     area_.signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onDraw));
     buildContextMenu();
     // G14: drop files (their quoted paths are typed) or text.
-    const std::vector<Gtk::TargetEntry> targets{Gtk::TargetEntry("text/uri-list"), Gtk::TargetEntry("UTF8_STRING"),
-                                                Gtk::TargetEntry("text/plain;charset=utf-8"), Gtk::TargetEntry("text/plain"),
-                                                Gtk::TargetEntry("STRING")};
-    for (Gtk::Widget* w : {static_cast<Gtk::Widget*>(&area_), static_cast<Gtk::Widget*>(&gl_)}) {
-        w->drag_dest_set(targets, Gtk::DEST_DEFAULT_ALL, Gdk::ACTION_COPY | Gdk::ACTION_MOVE | Gdk::ACTION_LINK);
-        w->signal_drag_data_received().connect(
+    {
+        const std::vector<Gtk::TargetEntry> targets{Gtk::TargetEntry("text/uri-list"), Gtk::TargetEntry("UTF8_STRING"),
+                                                    Gtk::TargetEntry("text/plain;charset=utf-8"), Gtk::TargetEntry("text/plain"),
+                                                    Gtk::TargetEntry("STRING")};
+        area_.drag_dest_set(targets, Gtk::DEST_DEFAULT_ALL, Gdk::ACTION_COPY | Gdk::ACTION_MOVE | Gdk::ACTION_LINK);
+        area_.signal_drag_data_received().connect(
             [this](const Glib::RefPtr<Gdk::DragContext>& ctx, int, int, const Gtk::SelectionData& data, guint, guint time) {
                 std::vector<std::string> uris;
                 std::string text;
@@ -187,13 +165,6 @@ TerminalView::TerminalView(const ViewOptions& opts)
                 ctx->drag_finish(!uris.empty() || !text.empty(), false, time);
             });
     }
-    gl_.set_required_version(3, 3);
-    gl_.set_has_alpha(false);
-    gl_.set_has_depth_buffer(false);
-    gl_.set_auto_render(false);
-    gl_.signal_realize().connect(sigc::mem_fun(*this, &TerminalView::onGlRealize));
-    gl_.signal_unrealize().connect(sigc::mem_fun(*this, &TerminalView::onGlUnrealize), false);
-    gl_.signal_render().connect(sigc::mem_fun(*this, &TerminalView::onGlRender), false);
     property_scale_factor().signal_changed().connect(sigc::mem_fun(*this, &TerminalView::onScaleChanged));
     applyProfile();
     chooseMode();
@@ -205,6 +176,80 @@ TerminalView::TerminalView(const ViewOptions& opts)
     pack_end(scrollbar_, false, false);
     scrollbar_.get_adjustment()->signal_value_changed().connect(sigc::mem_fun(*this, &TerminalView::onScrollbar));
     applyScrollbar();
+}
+
+void TerminalView::wireDrawWidget(Gtk::Widget& w) {
+    w.set_can_focus(true);
+    w.set_no_show_all(true);  // chooseMode() shows exactly one of the two
+    w.add_events(Gdk::KEY_PRESS_MASK | Gdk::KEY_RELEASE_MASK | Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK |
+                 Gdk::POINTER_MOTION_MASK | Gdk::SCROLL_MASK | Gdk::SMOOTH_SCROLL_MASK);
+    w.signal_key_press_event().connect(sigc::mem_fun(*this, &TerminalView::onKey), false);
+    w.signal_key_release_event().connect(sigc::mem_fun(*this, &TerminalView::onKeyRelease), false);
+    w.signal_focus_in_event().connect([this](GdkEventFocus*) {
+        gtk_im_context_focus_in(im_);
+        return false;
+    });
+    w.signal_focus_out_event().connect([this](GdkEventFocus*) {
+        gtk_im_context_focus_out(im_);
+        return false;
+    });
+    w.signal_button_press_event().connect(sigc::mem_fun(*this, &TerminalView::onButtonPress), false);
+    w.signal_button_release_event().connect(sigc::mem_fun(*this, &TerminalView::onButtonRelease), false);
+    w.signal_motion_notify_event().connect(sigc::mem_fun(*this, &TerminalView::onMotion), false);
+    w.signal_scroll_event().connect(sigc::mem_fun(*this, &TerminalView::onScroll), false);
+    w.set_hexpand(true);
+    w.set_vexpand(true);
+}
+
+bool TerminalView::wantsGlArea() const {
+    if (!effectsOn_ || glFailed_ || opts_.renderer == "cpu") return false;
+    // plain and modern stay on the DrawingArea so software GL is not loaded.
+    if (profile_.id == "plain" || profile_.id == "modern") return false;
+    return true;
+}
+
+void TerminalView::ensureGlArea() {
+    if (gl_) return;
+    gl_.reset(new Gtk::GLArea);
+    wireDrawWidget(*gl_);
+    gl_->set_required_version(3, 3);
+    gl_->set_has_alpha(false);
+    gl_->set_has_depth_buffer(false);
+    gl_->set_auto_render(false);
+    gl_->signal_realize().connect(sigc::mem_fun(*this, &TerminalView::onGlRealize));
+    gl_->signal_unrealize().connect(sigc::mem_fun(*this, &TerminalView::onGlUnrealize), false);
+    gl_->signal_render().connect(sigc::mem_fun(*this, &TerminalView::onGlRender), false);
+    gl_->signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onPaintBegin), false);
+    const std::vector<Gtk::TargetEntry> targets{Gtk::TargetEntry("text/uri-list"), Gtk::TargetEntry("UTF8_STRING"),
+                                                Gtk::TargetEntry("text/plain;charset=utf-8"), Gtk::TargetEntry("text/plain"),
+                                                Gtk::TargetEntry("STRING")};
+    gl_->drag_dest_set(targets, Gtk::DEST_DEFAULT_ALL, Gdk::ACTION_COPY | Gdk::ACTION_MOVE | Gdk::ACTION_LINK);
+    gl_->signal_drag_data_received().connect(
+        [this](const Glib::RefPtr<Gdk::DragContext>& ctx, int, int, const Gtk::SelectionData& data, guint, guint time) {
+            std::vector<std::string> uris;
+            std::string text;
+            if (data.get_target() == "text/uri-list") {
+                for (const auto& u : data.get_uris()) uris.push_back(u);
+            } else {
+                text = data.get_text();
+            }
+            onDrop(uris, text);
+            ctx->drag_finish(!uris.empty() || !text.empty(), false, time);
+        });
+    pack_start(*gl_, true, true);
+}
+
+void TerminalView::releaseGlArea() {
+    if (!gl_) return;
+    if (glPipe_ && gl_->get_realized()) {
+        gl_->make_current();
+        if (!gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
+    }
+    glPipe_.reset();
+    gl_->hide();
+    remove(*gl_);
+    gl_.reset();
+    glRenderer_.clear();
 }
 
 // M3 item 1c: background reaping of hung-up children.
@@ -286,9 +331,9 @@ TerminalView::~TerminalView() {
     }
     if (glPipe_) {
         // Normally released in onGlUnrealize; if the widget is still realized, release with its context.
-        if (gl_.get_realized()) {
-            gl_.make_current();
-            if (!gl_.has_error() && gdk_gl_context_get_current()) glPipe_->release();
+        if (gl_ && gl_->get_realized()) {
+            gl_->make_current();
+            if (!gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
         }
         glPipe_.reset();  // the destructor itself never touches GL
     }
@@ -534,7 +579,7 @@ void TerminalView::setEffectsIntensity(int percent) {
 }
 
 Gtk::Widget& TerminalView::drawWidget() {
-    return mode_ == Mode::Gl ? static_cast<Gtk::Widget&>(gl_) : static_cast<Gtk::Widget&>(area_);
+    return mode_ == Mode::Gl && gl_ ? static_cast<Gtk::Widget&>(*gl_) : static_cast<Gtk::Widget&>(area_);
 }
 
 void TerminalView::glassRect(int& x, int& y, int& w, int& h) const {
@@ -557,9 +602,14 @@ Rgb TerminalView::phosphorColor() const {
 }
 
 void TerminalView::chooseMode() {
-    Mode m = !effectsOn_ ? Mode::Plain : (glFailed_ ? Mode::Cpu : Mode::Gl);
+    Mode m = Mode::Plain;
+    if (effectsOn_) {
+        if (wantsGlArea()) m = Mode::Gl;
+        else m = Mode::Cpu;
+    }
     mode_ = m;
     updateQuality();
+    if (m == Mode::Gl) ensureGlArea();
     if (m == Mode::Cpu && !cpu_) {
         cpu_.reset(new CpuEffects(fx_, opts_.threads));
         cpuOutValid_ = false;
@@ -567,16 +617,17 @@ void TerminalView::chooseMode() {
     }
     if (m != Mode::Cpu) cpu_.reset();  // frees ~45 MB of float buffers when not in use
     syncCpuOutput();
-    const bool hadFocus = area_.has_focus() || gl_.has_focus();
+    const bool hadFocus = area_.has_focus() || (gl_ && gl_->has_focus());
     mode_ = m;
-    if (m == Mode::Gl) {
-        gl_.show();
+    if (m == Mode::Gl && gl_) {
+        gl_->show();
         area_.hide();
-        if (hadFocus || !get_realized()) gl_.grab_focus();
+        if (hadFocus || !get_realized()) gl_->grab_focus();
     } else {
         area_.show();
-        gl_.hide();
+        if (gl_) gl_->hide();
         if (hadFocus || !get_realized()) area_.grab_focus();
+        if (m != Mode::Gl) releaseGlArea();
     }
     effectsSourceStale_ = true;
     signalBackend.emit(backendName());
@@ -595,9 +646,10 @@ void TerminalView::fallbackToCpu(const std::string& why) {
 }
 
 void TerminalView::onGlRealize() {
-    gl_.make_current();
-    if (gl_.has_error()) {
-        GError* err = gtk_gl_area_get_error(gl_.gobj());
+    if (!gl_) return;
+    gl_->make_current();
+    if (gl_->has_error()) {
+        GError* err = gtk_gl_area_get_error(gl_->gobj());
         fallbackToCpu(std::string("GtkGLArea: ") + (err && err->message ? err->message : "context creation failed"));
         return;
     }
@@ -610,8 +662,9 @@ void TerminalView::onGlRealize() {
 }
 
 void TerminalView::onGlUnrealize() {
-    gl_.make_current();
-    if (glPipe_ && !gl_.has_error() && gdk_gl_context_get_current()) glPipe_->release();
+    if (!gl_) return;
+    gl_->make_current();
+    if (glPipe_ && !gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
     glPipe_.reset();
 }
 
@@ -801,7 +854,7 @@ void TerminalView::relayout(int lw, int lh) {
     layoutGrid();
     fullRepaint_ = contentDirty_ = effectsSourceStale_ = true;
     updateContent();
-    if (mode_ == Mode::Gl) gl_.queue_render();
+    if (mode_ == Mode::Gl && gl_) gl_->queue_render();
     else if (rescale) area_.queue_draw();
 }
 
@@ -972,7 +1025,7 @@ void TerminalView::onFrameTimer() {
     if (mode_ == Mode::Plain) lastFrameMs_ = nowMs();
     const bool changed = updateContent();
     if (mode_ == Mode::Cpu && (changed || effectsSourceStale_)) area_.queue_draw();
-    if (mode_ == Mode::Gl && (changed || effectsSourceStale_)) gl_.queue_render();
+    if (mode_ == Mode::Gl && gl_ && (changed || effectsSourceStale_)) gl_->queue_render();
     if (changed) updateAnimation();  // burn-in needs ticks until the ghost has faded
 }
 
@@ -1077,7 +1130,7 @@ bool TerminalView::governTick() {
         qualityDemoted_ = true;
         updateQuality();
         signalBackend.emit(backendName());
-        if (mode_ == Mode::Gl) gl_.queue_render();
+        if (mode_ == Mode::Gl && gl_) gl_->queue_render();
         else if (mode_ == Mode::Cpu) area_.queue_draw();
         probeTimer_.disconnect();
         probeTimer_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalView::onProbeTimer), 250);
@@ -1122,7 +1175,7 @@ bool TerminalView::onProbeTimer() {
 
 bool TerminalView::onTick() {
     if (!animationWanted()) return false;  // paused (unfocused/hidden) or burn-in settled
-    if (mode_ == Mode::Gl) gl_.queue_render();
+    if (mode_ == Mode::Gl && gl_) gl_->queue_render();
     else if (mode_ == Mode::Cpu) area_.queue_draw();
     const bool replaced = governTick();  // new rate (new timer) or animation stopped
     stats_.finalTickIntervalMs = tickIntervalMs_;
@@ -1188,9 +1241,9 @@ void TerminalView::freeHiddenEffects() {
         cpu_.reset();
         freed = true;
     }
-    if (glPipe_ && gl_.get_realized()) {
-        gl_.make_current();
-        if (!gl_.has_error() && gdk_gl_context_get_current()) {
+    if (glPipe_ && gl_ && gl_->get_realized()) {
+        gl_->make_current();
+        if (!gl_->has_error() && gdk_gl_context_get_current()) {
             glPipe_->releaseSized();
             freed = true;
         }
@@ -1437,7 +1490,7 @@ void TerminalView::testButton(bool press, int button, double x, double y, guint 
     ev.y = y;
     ev.state = state;
     // As from GTK: on the drawing widget's window, from the pointer (menus pop up from these).
-    Gtk::Widget& target = mode_ == Mode::Gl ? static_cast<Gtk::Widget&>(gl_) : static_cast<Gtk::Widget&>(area_);
+    Gtk::Widget& target = drawWidget();
     if (auto win = target.get_window()) {
         ev.window = win->gobj();
         ev.x_root = x;
@@ -1473,7 +1526,7 @@ bool TerminalView::mouseReporting(guint state) const {
 }
 
 bool TerminalView::onButtonPress(GdkEventButton* ev) {
-    if (mode_ == Mode::Gl) gl_.grab_focus();
+    if (mode_ == Mode::Gl && gl_) gl_->grab_focus();
     else area_.grab_focus();
     int row, col;
     const bool inside = cellAt(ev->x, ev->y, row, col);
@@ -1524,6 +1577,9 @@ bool TerminalView::onButtonPress(GdkEventButton* ev) {
 
 void TerminalView::buildContextMenu() {
     auto sep = [this] { menu_.append(*Gtk::manage(new Gtk::SeparatorMenuItem)); };
+    menu_.append(menuOpenLink_);
+    menu_.append(menuCopyLink_);
+    menu_.append(menuLinkSep_);
     for (Gtk::MenuItem* m : {&menuCopy_, &menuPaste_, &menuSelectAll_}) menu_.append(*m);
     sep();
     menu_.append(menuNewWindow_);
@@ -1541,6 +1597,12 @@ void TerminalView::buildContextMenu() {
     menu_.append(menuSettings_);
     menu_.show_all();
     menu_.attach_to_widget(*this);
+    menuOpenLink_.signal_activate().connect([this] {
+        if (!contextUri_.empty()) openLink(contextUri_);
+    });
+    menuCopyLink_.signal_activate().connect([this] {
+        if (!contextUri_.empty()) Gtk::Clipboard::get(GDK_SELECTION_CLIPBOARD)->set_text(contextUri_);
+    });
     menuCopy_.signal_activate().connect([this] { copyClipboard(); });
     menuPaste_.signal_activate().connect([this] { pasteClipboard(false); });
     menuSelectAll_.signal_activate().connect([this] { selectAll(); });
@@ -1561,8 +1623,22 @@ void TerminalView::buildContextMenu() {
     menuSettings_.signal_activate().connect([this] { signalSettingsRequested.emit(); });
 }
 
+void TerminalView::setContextCell(int row, int col) {
+    contextRow_ = row;
+    contextCol_ = col;
+    contextUri_.clear();
+    if (session_ && row >= 0 && col >= 0) {
+        const long line = session_->topLine() - scrollOffset_ + row;
+        contextUri_ = session_->linkAt(line, col);
+    }
+}
+
 void TerminalView::prepareContextMenu() {
     menuSyncing_ = true;
+    const bool haveLink = !contextUri_.empty();
+    menuOpenLink_.set_visible(haveLink);
+    menuCopyLink_.set_visible(haveLink);
+    menuLinkSep_.set_visible(haveLink);
     menuCopy_.set_sensitive(sel_.hasText(*session_));  // Copy needs a selection (no text built)
     menuPaste_.set_sensitive(!holding_ && !exited_);
     menuEffects_.set_active(effectsOn_);
@@ -1575,6 +1651,9 @@ void TerminalView::prepareContextMenu() {
 }
 
 void TerminalView::showContextMenu(GdkEventButton* ev) {
+    int row = -1, col = -1;
+    if (ev && cellAt(ev->x, ev->y, row, col)) setContextCell(row, col);
+    else setContextCell(-1, -1);
     prepareContextMenu();
     menu_.popup_at_pointer(reinterpret_cast<GdkEvent*>(ev));
 }
@@ -1996,7 +2075,11 @@ void TerminalView::noteSearchTime(gint64 t0) {
 }
 
 bool TerminalView::searchIndexStep(long long deadlineUs) {
-    return searchIndex_.update(*session_, searchCase_, deadlineUs);
+    const bool done = searchIndex_.update(*session_, searchCase_, deadlineUs);
+    // Reading history decompresses pages. Put them back after each slice so a
+    // 100k-line search does not hold the whole decompressed scrollback in RAM.
+    session_->compressScrollback(false);
+    return done;
 }
 
 void TerminalView::startSearchWork() {
@@ -2024,14 +2107,31 @@ bool TerminalView::onSearchWork() {
 }
 
 void TerminalView::prepareSearch(bool caseSensitive) {
-    if (searchQuery_.empty()) searchCase_ = caseSensitive;
+    SearchOptions opt = searchOpt_;
+    opt.caseSensitive = caseSensitive;
+    prepareSearch(opt);
+}
+
+void TerminalView::prepareSearch(const SearchOptions& opt) {
+    if (searchQuery_.empty()) {
+        searchOpt_ = opt;
+        searchCase_ = opt.caseSensitive;
+    }
     if (!searchIndex_.complete(*session_, searchCase_)) startSearchWork();
 }
 
 int TerminalView::setSearch(const std::string& query, bool caseSensitive) {
+    SearchOptions opt = searchOpt_;
+    opt.caseSensitive = caseSensitive;
+    return setSearch(query, opt);
+}
+
+int TerminalView::setSearch(const std::string& query, const SearchOptions& opt) {
     const gint64 t0 = g_get_monotonic_time();
     searchQuery_ = query;
-    searchCase_ = caseSensitive;
+    searchOpt_ = opt;
+    searchCase_ = opt.caseSensitive;
+    searchPatternOk_ = searchPatternValid(query, opt);
     searchRefresh_.disconnect();
     if (!query.empty() && !searchIndexStep(t0 + kSearchSliceUs)) {
         // The cache is not complete yet (big scrollback, search just opened): finish from idle.
@@ -2055,7 +2155,8 @@ int TerminalView::setSearch(const std::string& query, bool caseSensitive) {
 void TerminalView::finishSearch(bool keepCurrent) {
     const bool had = keepCurrent && matchIndex_ >= 0 && matchIndex_ < searchCount();
     const SelPos cur = had ? matches_[matchIndex_].start : SelPos{};
-    matches_ = searchQuery_.empty() ? std::vector<SearchMatch>{} : searchIndex_.find(*session_, searchQuery_);
+    matches_ = (searchQuery_.empty() || !searchPatternOk_) ? std::vector<SearchMatch>{}
+                                                         : searchIndex_.find(*session_, searchQuery_, searchOpt_);
     if (session_->altScreen()) {  // full-screen apps: only what is on the screen
         const long top = session_->topLine();
         matches_.erase(std::remove_if(matches_.begin(), matches_.end(),
@@ -2141,11 +2242,11 @@ void TerminalView::revealMatch(int index) {
 }
 
 void TerminalView::grabTerminalFocus() {
-    if (mode_ == Mode::Gl) gl_.grab_focus();
+    if (mode_ == Mode::Gl && gl_) gl_->grab_focus();
     else area_.grab_focus();
 }
 
-bool TerminalView::terminalHasFocus() const { return area_.has_focus() || gl_.has_focus(); }
+bool TerminalView::terminalHasFocus() const { return area_.has_focus() || (gl_ && gl_->has_focus()); }
 
 // ---- M2 stage 3: live settings ----
 

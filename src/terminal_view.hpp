@@ -191,6 +191,8 @@ public:
     // them and goes to the newest one; searchStep() moves to the next/previous one (wrapping) and
     // scrolls it into view. Output that arrives while a search is open re-runs it (debounced).
     int setSearch(const std::string& query, bool caseSensitive);
+    int setSearch(const std::string& query, const SearchOptions& opt);
+    bool searchPatternOk() const { return searchPatternOk_; }
     bool searchStep(bool backward);
     void clearSearch();
     int searchCount() const { return static_cast<int>(matches_.size()); }
@@ -207,12 +209,18 @@ public:
     sigc::signal<void, bool> signalMenubarRequested;
     std::function<bool()> isMenubarShown, isFullscreen;  // set by the window (menu check marks)
     void popupContextMenuForTest() { prepareContextMenu(); }
+    void setContextCell(int row, int col);
+    std::string contextLink() const { return contextUri_; }
     // The user checked "don't ask again" on the paste dialog.
     sigc::signal<void> signalPasteConfirmOff;
     void setConfirmPaste(bool ask) { opts_.confirmPaste = ask; }
     Gtk::Menu& contextMenu() { return menu_; }  // tests
     Gtk::MenuItem& contextCopy() { return menuCopy_; }
     Gtk::MenuItem& contextPaste() { return menuPaste_; }
+    Gtk::MenuItem& contextOpenLink() { return menuOpenLink_; }
+    Gtk::MenuItem& contextCopyLink() { return menuCopyLink_; }
+    bool glAreaLive() const { return static_cast<bool>(gl_); }
+    std::string exportScrollback(bool html) const { return session_ ? session_->exportScrollback(html) : std::string(); }
     Gtk::MenuItem& contextSettings() { return menuSettings_; }
     Gtk::MenuItem& contextSelectAll() { return menuSelectAll_; }
     Gtk::MenuItem& contextNewWindow() { return menuNewWindow_; }
@@ -224,6 +232,7 @@ public:
     // typed before the cache is complete is pending (searchPending(), count 0) and finishes from
     // the idle worker. prepareSearch() starts building it ahead (the search bar opened).
     void prepareSearch(bool caseSensitive);
+    void prepareSearch(const SearchOptions& opt);
     bool searchPending() const { return searchPending_; }
     double searchMaxMainMs() const { return searchMaxMainMs_; }  // longest main-thread search step
     void resetSearchStats() { searchMaxMainMs_ = 0; }
@@ -348,8 +357,10 @@ private:
     std::unique_ptr<GridPainter> painter_;
     std::unique_ptr<VtermSession> session_;
     Gtk::DrawingArea area_;
-    Gtk::GLArea gl_;
+    std::unique_ptr<Gtk::GLArea> gl_;
     Gtk::Menu menu_;
+    Gtk::MenuItem menuOpenLink_{"_Open Link", true}, menuCopyLink_{"Copy _Link", true};
+    Gtk::SeparatorMenuItem menuLinkSep_;
     Gtk::MenuItem menuCopy_{"_Copy", true}, menuPaste_{"_Paste", true}, menuSettings_{"_Preferences...", true};
     Gtk::MenuItem menuSelectAll_{"Select _All", true}, menuNewWindow_{"_New Window", true}, menuFind_{"_Find...", true};
     Gtk::MenuItem menuProfile_{"P_rofile", true}, menuIntensityItem_{"Effects _Intensity", true};
@@ -360,6 +371,10 @@ private:
     void buildContextMenu();
     void prepareContextMenu();
     void showContextMenu(GdkEventButton* ev);
+    void ensureGlArea();
+    void releaseGlArea();
+    void wireDrawWidget(Gtk::Widget& w);
+    bool wantsGlArea() const;
     void onDrop(const std::vector<std::string>& uris, const std::string& text);
     Mode mode_ = Mode::Plain;
     bool effectsOn_ = false;
@@ -424,6 +439,8 @@ private:
     bool scrollbarAdjusting_ = false;
     int hoverRow_ = -1, hoverCol0_ = -1, hoverCol1_ = -1;
     std::string hoverUri_;
+    std::string contextUri_;
+    int contextRow_ = -1, contextCol_ = -1;
     sigc::connection writeWatch_, bellTimer_, blink_, syncTimer_;
     bool syncHold_ = false;  // synchronized output (DEC 2026) is open
     double lastBellMs_ = -1e9;
@@ -448,6 +465,8 @@ private:
     void revealMatch(int index);  // scroll so the match is visible
     std::string searchQuery_;
     bool searchCase_ = false;
+    SearchOptions searchOpt_;
+    bool searchPatternOk_ = true;
     std::vector<SearchMatch> matches_;
     int matchIndex_ = -1;
     sigc::connection searchRefresh_;

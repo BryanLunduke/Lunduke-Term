@@ -35,6 +35,7 @@ for opt in --help -h; do
     has "$tmp/help.out" "--geometry"
     has "$tmp/help.out" "--tab"
     has "$tmp/help.out" "--hold"
+    has "$tmp/help.out" "--standalone"
     has "$tmp/help.out" "--effects-intensity"
     if grep -q "Ctrl+Shift+T" "$tmp/help.out"; then echo "help still lists the tab keys"; fail=1; fi
     has "$tmp/help.out" "F11"
@@ -150,7 +151,7 @@ if [ -n "$DISPLAY_SAVED" ]; then
         # launch looks for $HOME/.Xauthority in the empty temporary home.
         XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" \
             XDG_CONFIG_HOME="$tmp/nocfg" HOME="$tmp/home" \
-            timeout -k 5 40 "$bin" --profile plain --renderer cpu --on-exit close --quit-after 20000 \
+            timeout -k 5 40 "$bin" --standalone --profile plain --renderer cpu --on-exit close --quit-after 20000 \
             "$@" > "$tmp/launch.out" 2> "$tmp/launch.err"
         rc=$?
         got=$(tr -d '\r\n' < "$tmp/marker" 2>/dev/null || echo MISSING)
@@ -174,7 +175,7 @@ if [ -n "$DISPLAY_SAVED" ]; then
     # --tab and --window open more windows (each its own process); both commands run.
     rm -f "$tmp/tab1" "$tmp/tab2"
     XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" XDG_CONFIG_HOME="$tmp/nocfg" HOME="$tmp/home" \
-        timeout -k 5 40 "$bin" --profile plain --renderer cpu --on-exit close --quit-after 20000 \
+        timeout -k 5 40 "$bin" --standalone --profile plain --renderer cpu --on-exit close --quit-after 20000 \
         -e /bin/sh -c "printf 1 > '$tmp/tab1'" --tab -e /bin/sh -c "printf 2 > '$tmp/tab2'" > /dev/null 2>&1
     rc=$?
     n=0

@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Third-party code
 
-## libghostty-vt 1.0.1
+## libghostty-vt 1.1.0
 
-Lunduke Terminal's VT engine is [libghostty-vt](https://lib.ghostty.org/vt/) 1.0.1
+Lunduke Terminal's VT engine is [libghostty-vt](https://lib.ghostty.org/vt/) 1.1.0
 (MIT, stable C ABI). It is **not** vendored as source. `tools/build-libghostty-vt.sh`
 downloads the release tarball and its Zig dependency tarball, checks the SHA256
 pins in `third_party/ghostty-vt.pins`, and builds a static library with Zig 0.17.1

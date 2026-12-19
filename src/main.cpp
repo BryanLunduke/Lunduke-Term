@@ -33,12 +33,14 @@
 
 #include <gtkmm.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <malloc.h>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <sys/wait.h>
 
 #ifndef LTERM_VERSION
@@ -107,7 +109,9 @@ const char kUsage[] =
     "  --command=CMD             CMD as one string, split like a shell would\n"
     "  --window, --tab           start the options of another window (one terminal per\n"
     "                            window: --tab opens a window too)\n"
-    "  --disable-server          accepted; every window is its own process\n"
+    "  --disable-server          start this window in its own process\n"
+    "  --standalone, --new-process\n"
+    "                            same as --disable-server (do not join a running instance)\n"
     "  --login                   start the shell as a login shell\n"
     "  --cwd DIR, --workdir DIR, --working-directory DIR\n"
     "                            working directory (also --cwd=DIR, --workdir=DIR,\n"
@@ -339,8 +343,8 @@ int parseArgs(const std::vector<std::string>& args, Launch& L) {
         } else if (int taken = takeOpt(a, "--role", i, args, optArg)) {
             if (taken < 0) return 2;
             L.role = optArg;
-        } else if (a == "--disable-server" || a == "--standalone") {
-            // There is no server: every window is its own process.
+        } else if (a == "--disable-server" || a == "--standalone" || a == "--new-process") {
+            // Handled in main(): this process does not join a running instance.
         } else if (a == "--show-menubar") opts.menubar = true;
         else if (a == "--hide-menubar") opts.menubar = false;
         else if (int taken = takeOpt(a, "--quit-after", i, args, optArg)) {
@@ -444,23 +448,6 @@ int parseArgs(const std::vector<std::string>& args, Launch& L) {
     return 0;
 }
 
-// --tab / --window after the first: one more lunduke-terminal process each.
-void spawnWindow(const std::vector<std::string>& args) {
-    std::string self = "lunduke-terminal";
-    if (gchar* exe = g_file_read_link("/proc/self/exe", nullptr)) {
-        self = exe;
-        g_free(exe);
-    }
-    std::vector<gchar*> argv{const_cast<gchar*>(self.c_str())};
-    for (const auto& a : args) argv.push_back(const_cast<gchar*>(a.c_str()));
-    argv.push_back(nullptr);
-    GError* err = nullptr;
-    if (!g_spawn_async(nullptr, argv.data(), nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &err) && err) {
-        std::fprintf(stderr, "lunduke-terminal: new window: %s\n", err->message);
-        g_error_free(err);
-    }
-}
-
 void placeWindow(Gtk::Window& win, const lterm::Geometry& g, int w, int h) {
     if (!g.hasPosition) return;
     int sw = 0, sh = 0;
@@ -478,6 +465,102 @@ void placeWindow(Gtk::Window& win, const lterm::Geometry& g, int w, int h) {
     const int x = g.xNegative ? std::max(0, sw - w - g.x) : g.x;
     const int y = g.yNegative ? std::max(0, sh - h - g.y) : g.y;
     win.move(x, y);
+}
+
+}  // namespace
+
+namespace {
+
+bool wantsStandalone(const std::vector<std::string>& args) {
+    for (const auto& a : args) {
+        if (a == "-e" || a == "-x" || a == "--execute" || a == "--") break;
+        if (a == "--standalone" || a == "--new-process" || a == "--disable-server") return true;
+    }
+    return false;
+}
+
+void resolveCwd(Launch& L, const std::string& callerCwd) {
+    if (L.opts.cwd.empty()) {
+        if (!callerCwd.empty()) L.opts.cwd = callerCwd;
+        return;
+    }
+    if (!callerCwd.empty() && !Glib::path_is_absolute(L.opts.cwd))
+        L.opts.cwd = Glib::build_filename(callerCwd, L.opts.cwd);
+}
+
+struct AppRuntime {
+    Glib::RefPtr<Gtk::Application> app;
+    std::vector<std::unique_ptr<lterm::TerminalWindow>> windows;
+};
+
+void attachWindow(AppRuntime& rt, Launch L) {
+    auto win = std::unique_ptr<lterm::TerminalWindow>(new lterm::TerminalWindow(L.opts, L.title));
+    if (!L.role.empty()) win->set_role(L.role);
+    if (!L.sizeSet) {
+        const lterm::WindowSize s = lterm::defaultWindowSize(L.opts);
+        L.w = s.width;
+        L.h = s.height + win->menubarHeight();
+    }
+    win->set_default_size(L.w, L.h);
+    if (L.hasGeometry) placeWindow(*win, L.geometry, L.w, L.h);
+    if (L.maximize) win->maximize();
+    if (L.fullscreen) win->fullscreen();
+    rt.app->add_window(*win);
+    win->show();
+    win->start();
+    const int quitAfter = L.quitAfter;
+    lterm::TerminalWindow* raw = win.get();
+    if (quitAfter > 0) Glib::signal_timeout().connect_once([raw] { raw->hide(); }, quitAfter);
+    if (L.statsEvery > 0) {
+        const gint64 t0 = g_get_monotonic_time();
+        Glib::signal_timeout().connect_seconds([raw, t0] {
+            const struct mallinfo2 mi = mallinfo2();
+            lterm::ViewMemory sum;
+            if (lterm::TerminalView* v = raw->view()) sum = v->memory();
+            std::printf("stats-mem t=%.0f tabs=%d heap-arena=%zu heap-mmap=%zu heap-mmap-n=%zu heap-inuse=%zu "
+                        "heap-free=%zu heap-releasable=%zu sb-lines=%zu sb-bytes=%zu glyphs=%zu glyph-bytes=%zu "
+                        "textures=%d texture-bytes=%zu surface-bytes=%zu stat-samples=%zu\n",
+                        (g_get_monotonic_time() - t0) / 1e6, raw->hasView() ? 1 : 0, mi.arena, mi.hblkhd, mi.hblks,
+                        mi.uordblks + mi.hblkhd, mi.fordblks, mi.keepcost, sum.scrollbackLines, sum.scrollbackBytes,
+                        sum.glyphs, sum.glyphBytes, sum.textures, sum.textureBytes, sum.surfaceBytes,
+                        sum.statSamples);
+            std::fflush(stdout);
+            return raw->get_visible();
+        }, static_cast<unsigned>(L.statsEvery));
+    }
+    win->signal_hide().connect([&rt, raw] {
+        rt.windows.erase(std::remove_if(rt.windows.begin(), rt.windows.end(),
+                                        [raw](const std::unique_ptr<lterm::TerminalWindow>& w) { return w.get() == raw; }),
+                         rt.windows.end());
+    });
+    rt.windows.push_back(std::move(win));
+}
+
+int handleCommandLine(const Glib::RefPtr<Gio::ApplicationCommandLine>& cmd, AppRuntime* rt) {
+    std::vector<std::string> args;
+    int argc = 0;
+    char** argv = cmd->get_arguments(argc);
+    for (int i = 1; i < argc; ++i) args.emplace_back(argv[i]);
+    g_strfreev(argv);
+    const std::vector<std::vector<std::string>> windows = lterm::splitWindows(args);
+    Launch base;
+    loadSettings(base.opts);
+    const std::string callerCwd = cmd->get_cwd();
+    for (size_t n = 0; n < windows.size(); ++n) {
+        Launch L;
+        L.opts = base.opts;
+        const int rc = parseArgs(windows[n], L);
+        if (rc < 0) return 0;
+        if (rc > 0) return rc;
+        resolveCwd(L, callerCwd);
+        if (!L.wmClass.empty()) gdk_set_program_class(L.wmClass.c_str());
+        attachWindow(*rt, L);
+    }
+    if (windows.empty()) {
+        resolveCwd(base, callerCwd);
+        attachWindow(*rt, base);
+    }
+    return 0;
 }
 
 }  // namespace
@@ -507,7 +590,8 @@ int main(int argc, char** argv) {
     const std::vector<std::vector<std::string>> windows = lterm::splitWindows(all);
     Launch L;
     loadSettings(L.opts);
-    // Every window's options are checked before any window opens.
+    // Every window's options are checked before any window opens, including a
+    // remote launch that will be forwarded to the running instance.
     for (size_t n = 0; n < windows.size(); ++n) {
         Launch check;
         check.opts = L.opts;
@@ -515,45 +599,15 @@ int main(int argc, char** argv) {
         if (rc < 0) return 0;  // --list-profiles
         if (rc > 0) return rc;
     }
-    for (size_t n = 1; n < windows.size(); ++n) spawnWindow(windows[n]);
-    int gargc = 1;
-    auto app = Gtk::Application::create(gargc, argv, "org.lunduke.LundukeTerminal", Gio::APPLICATION_NON_UNIQUE);
+    const bool standalone = wantsStandalone(all);
+    Gio::ApplicationFlags flags = Gio::APPLICATION_HANDLES_COMMAND_LINE;
+    if (standalone) flags |= Gio::APPLICATION_NON_UNIQUE;
+    auto app = Gtk::Application::create(argc, argv, "org.lunduke.LundukeTerminal", flags);
     Gtk::Window::set_default_icon_name("org.lunduke.LundukeTerminal");  // data/icons (meson install)
-    if (!L.wmClass.empty()) gdk_set_program_class(L.wmClass.c_str());
-    lterm::TerminalWindow win(L.opts, L.title);
-    if (!L.role.empty()) win.set_role(L.role);
-    // First launch only. A --size wins. A window manager that restores a previous size paints
-    // over this default; nothing here writes a geometry back, so a saved size is not reset.
-    if (!L.sizeSet) {
-        const lterm::WindowSize s = lterm::defaultWindowSize(L.opts);
-        L.w = s.width;
-        L.h = s.height + win.menubarHeight();
-    }
-    win.set_default_size(L.w, L.h);
-    if (L.hasGeometry) placeWindow(win, L.geometry, L.w, L.h);
-    if (L.maximize) win.maximize();
-    if (L.fullscreen) win.fullscreen();
-    win.show();
-    if (!win.start()) return 1;
-    const int quitAfter = L.quitAfter;
-    if (quitAfter > 0) Glib::signal_timeout().connect_once([&] { win.hide(); }, quitAfter);
-    if (L.statsEvery > 0) {
-        // M4 item 4: memory accounting every N s on stdout (heap from glibc, the rest from the view).
-        const gint64 t0 = g_get_monotonic_time();
-        Glib::signal_timeout().connect_seconds([&win, t0] {
-            const struct mallinfo2 mi = mallinfo2();
-            lterm::ViewMemory sum;
-            if (lterm::TerminalView* v = win.view()) sum = v->memory();
-            std::printf("stats-mem t=%.0f tabs=%d heap-arena=%zu heap-mmap=%zu heap-mmap-n=%zu heap-inuse=%zu "
-                        "heap-free=%zu heap-releasable=%zu sb-lines=%zu sb-bytes=%zu glyphs=%zu glyph-bytes=%zu "
-                        "textures=%d texture-bytes=%zu surface-bytes=%zu stat-samples=%zu\n",
-                        (g_get_monotonic_time() - t0) / 1e6, win.hasView() ? 1 : 0, mi.arena, mi.hblkhd, mi.hblks,
-                        mi.uordblks + mi.hblkhd, mi.fordblks, mi.keepcost, sum.scrollbackLines, sum.scrollbackBytes,
-                        sum.glyphs, sum.glyphBytes, sum.textures, sum.textureBytes, sum.surfaceBytes,
-                        sum.statSamples);
-            std::fflush(stdout);
-            return true;
-        }, static_cast<unsigned>(L.statsEvery));
-    }
-    return app->run(win);
+    AppRuntime rt;
+    rt.app = app;
+    app->signal_command_line().connect([&rt](const Glib::RefPtr<Gio::ApplicationCommandLine>& cmd) {
+        return handleCommandLine(cmd, &rt);
+    }, false);
+    return app->run(argc, argv);
 }

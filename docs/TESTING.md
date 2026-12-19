@@ -22,7 +22,10 @@ xvfb-run -a -s "-screen 0 1280x1024x24" meson test -C build --print-errorlogs
 | `review` | M5 code-review fixes: output flood + Ctrl+C, input method (gtk-im-context-simple), hidden-tab memory and painting, cursor blink timeout, confirm close, scrollback maximum/lazy trim, selection compare, `--stats`, default profile; not parallel; skips without `$DISPLAY` | yes |
 | `scrollback-default` | runs `lunduke-terminal`: default scrollback is 5000 lines; a `scrollback-lines` saved in settings.ini (10000, 7000) is used as is and the file is not rewritten; not parallel; skips without `$DISPLAY` | yes |
 | `cli` | runs `lunduke-terminal`: `--help`/`-h` and `--version` print to stdout and exit 0 without a display; an unknown option and a bad `--renderer` exit 2; `-e`, `-x`/`--execute`, `--working-directory`/`--workdir` and `-T`/`--title` are accepted. The exec checks (the command runs, the directory flags are the child's cwd) run only when `$DISPLAY` is set | no, except the exec checks |
-| `ghostty-pins` | `third_party/ghostty-vt.pins` names libghostty-vt 1.0.1 | no |
+| `ghostty-pins` | `third_party/ghostty-vt.pins` names libghostty-vt 1.1.0 | no |
+| `wave1` | libghostty-vt 1.1.0, byte-capped scrollback, regex/whole-word search, export, link hit-testing | no |
+| `wave1-ui` | lazy GL skip, search toggles, right-click link menu, save scrollback; skips without `$DISPLAY` | yes |
+| `instance` | single-instance CLI forwarding and `--standalone`; skips without `$DISPLAY` | yes |
 
 Sanitizer build (what the CI `sanitizers` job runs):
 
@@ -37,7 +40,7 @@ meson sets `ASAN_OPTIONS=detect_leaks=1:abort_on_error=1`, `UBSAN_OPTIONS` and
 suppressions cover only third-party caches that live until exit (fontconfig, Mesa GLX/llvmpipe,
 one GDK X11 list). view_test also uses `fast_unwind_on_malloc=0`, so GDK frames are visible.
 
-The VT engine is libghostty-vt 1.0.1, fetched and linked statically (`third_party/ghostty-vt.pins`,
+The VT engine is libghostty-vt 1.1.0, fetched and linked statically (`third_party/ghostty-vt.pins`,
 `tools/build-libghostty-vt.sh`). Numbers against the libvterm build are in
 `docs/bench/libghostty-vs-libvterm.md`.
 

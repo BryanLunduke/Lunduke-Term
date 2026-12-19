@@ -149,18 +149,18 @@ int main() {
         VtermSession s(1, 30);
         feed(s, "\xf0\x9f\x98\x80|");                          // 😀 U+1F600: wide
         feed(s, "\xe2\x9d\xa4\xef\xb8\x8f|");                  // ❤️ U+2764 U+FE0F: VS16 does not widen
-        feed(s, "\xe2\x9c\x8c\xf0\x9f\x8f\xbd|");              // ✌🏽: base + wide skin-tone cell
+        feed(s, "\xe2\x9c\x8c\xf0\x9f\x8f\xbd|");              // ✌🏽: skin tone widens the cluster (libghostty-vt 1.0.2+)
         feed(s, "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7|");  // 👩‍👧: ZWJ joins the first cell
         feed(s, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae|");          // 🇫🇮: two narrow regional indicators
         feed(s, "#\xef\xb8\x8f\xe2\x83\xa3|");                 // #️⃣: one cell, 3 code points
         // Grapheme clusters (mode 2027, libghostty's default here): VS16 widens, a ZWJ
         // sequence is one cell, a flag is one cell, a keycap is wide.
-        CHECK(cells(s, 0).rfind("1F600/2 /0 7C/1 2764+FE0F/2 /0 7C/1 270C+1F3FD/1 7C/1 1F469+200D+1F467/2 /0 "
+        CHECK(cells(s, 0).rfind("1F600/2 /0 7C/1 2764+FE0F/2 /0 7C/1 270C+1F3FD/2 /0 7C/1 1F469+200D+1F467/2 /0 "
                                 "7C/1 1F1EB+1F1EE/2 /0 7C/1 23+FE0F+20E3/2 /0 7C/1",
                                 0) == 0);
         Grid g;
         s.fillGrid(g);
-        CHECK(g.cursorCol == 17);
+        CHECK(g.cursorCol == 18);
     }
     // --- No bidi: right-to-left text stays in logical order, one cell per character ----------
     {

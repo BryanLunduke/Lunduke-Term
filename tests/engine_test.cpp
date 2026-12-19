@@ -2,6 +2,8 @@
 // libghostty-vt: resize reflow, ZWJ emoji width, and the SGR attributes the painter draws.
 #include "vterm_session.hpp"
 
+#include <ghostty/vt.h>
+
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -38,6 +40,9 @@ static std::string cells(const VtermSession& s, int row) {
 }
 
 int main() {
+    const char* ver = ghostty_version();
+    CHECK(ver && std::strncmp(ver, "1.1.0", 5) == 0);
+    CHECK(GHOSTTY_VT_VERSION_MAJOR == 1 && GHOSTTY_VT_VERSION_MINOR == 1 && GHOSTTY_VT_VERSION_PATCH == 0);
     // Reflow: a soft-wrapped line joins when the screen gets wider, and splits again when it shrinks.
     {
         VtermSession s(4, 10);

@@ -22,9 +22,21 @@ struct SearchMatch {
     bool operator!=(const SearchMatch& o) const { return !(*this == o); }
 };
 
+struct SearchOptions {
+    bool caseSensitive = false;
+    bool wholeWord = false;
+    bool regex = false;
+    std::string wordChars = Selection::defaultWordChars();
+};
+
+// False when regex is on and the pattern does not compile. Empty query is valid.
+bool searchPatternValid(const std::string& query, const SearchOptions& opt);
+
 // All matches in line order (oldest first), at most maxMatches (the oldest ones). Empty query =
 // no matches. The M2 reference implementation (reads every cell); the view uses SearchIndex.
 std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query, bool caseSensitive,
+                                 size_t maxMatches = 10000);
+std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query, const SearchOptions& opt,
                                  size_t maxMatches = 10000);
 
 // Incremental search cache (M3). The scrollback never changes once a line is in it, so its
@@ -41,6 +53,8 @@ public:
     // Lines the cache does not cover yet are read here (slow for a big uncached scrollback, so
     // call update() until it returns true first).
     std::vector<SearchMatch> find(const LineSource& src, const std::string& query, size_t maxMatches = 10000) const;
+    std::vector<SearchMatch> find(const LineSource& src, const std::string& query, const SearchOptions& opt,
+                                  size_t maxMatches = 10000) const;
     void reset();
     size_t cachedLines() const;   // logical lines in the cache
     size_t memoryBytes() const;

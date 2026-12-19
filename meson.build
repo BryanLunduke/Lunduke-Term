@@ -228,4 +228,13 @@ test('cli', find_program('sh'), args : [files('tests/cli_test.sh'), lterm_exe, m
   env : test_env, timeout : 60)
 # The pins file names the libghostty-vt and Zig tarballs the build verifies.
 test('ghostty-pins', find_program('grep'),
-  args : ['-q', 'LIBGHOSTTY_VERSION=1.0.1', meson.current_source_dir() / 'third_party' / 'ghostty-vt.pins'])
+  args : ['-q', 'LIBGHOSTTY_VERSION=1.1.0', meson.current_source_dir() / 'third_party' / 'ghostty-vt.pins'])
+test('wave1', executable('wave1_test', 'tests/wave1_test.cpp',
+  include_directories : inc, link_with : [vterm_lib, effects_lib], dependencies : [gv_dep, pangocairo_dep]),
+  timeout : 90, env : test_env)
+wave1_ui_exe = executable('wave1_ui_test', 'tests/wave1_ui_test.cpp', gui_srcs,
+  include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
+test('wave1-ui', wave1_ui_exe, env : view_env, timeout : 120, is_parallel : false)
+test('instance', find_program('sh'), args : [files('tests/instance_test.sh'), lterm_exe],
+  env : view_env, timeout : 90, is_parallel : false)

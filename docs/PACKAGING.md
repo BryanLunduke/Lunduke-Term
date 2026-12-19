@@ -139,7 +139,7 @@ fonts-dejavu-core. `debian/rules` sets `CC=gcc` and `CXX=g++`.
 `debian/rules` runs the tests under `xvfb-run -a` with `--no-parallel`. view_test is built with
 AddressSanitizer and needs `$DISPLAY`.
 
-The VT engine is libghostty-vt 1.0.1 (MIT), fetched from the pins in `third_party/ghostty-vt.pins`
+The VT engine is libghostty-vt 1.1.0 (MIT), fetched from the pins in `third_party/ghostty-vt.pins`
 and linked statically, so the package depends on nothing new at runtime. Zig 0.17.1 is fetched
 the same way and is only a build tool. Put the tarballs in `third_party/cache/` (or
 `$LTERM_TARBALL_CACHE`) to build with no network. `debian/copyright` records the static link.

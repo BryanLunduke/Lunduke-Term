@@ -186,7 +186,7 @@ static void testWrapMultiScroll() {
     {   // CSI M (delete lines) at the top row pushes lines too.
         VtermSession s(4, 10);
         s.feed("abcdefghijKL\r\nz\x1b[H\x1b[2M");
-        const long l0 = s.firstLine();
+        (void)s.firstLine();
         // Delete-lines may discard the rows instead of pushing them. The screen stays intact.
         CHECK(s.scrollbackSize() < 8);
         CHECK(s.rowText(0).size() < 40);

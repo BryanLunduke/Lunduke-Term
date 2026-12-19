@@ -292,10 +292,7 @@ VtermSession::VtermSession(int rows, int cols) : rows_(std::max(1, rows)), cols_
         ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &grapheme);
         uint64_t noImages = 0;
         ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &noImages);
-        size_t unlimited = SIZE_MAX;
-        ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &unlimited);
-        size_t lines = sbLimit_;
-        ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines);
+        applyScrollbackLimits();
         ghostty_color_palette_default(g_->pal);
         // xterm's usual 16. libghostty's built-in palette is a softer set; profiles replace
         // these again in setColors(). Indexed 0-15 in tests expect the classic values.
@@ -599,6 +596,7 @@ void VtermSession::resize(int rows, int cols) {
     ghostty_terminal_get(g_->vt, GHOSTTY_TERMINAL_DATA_COLS, &cc);
     rows_ = rr ? rr : rows;
     cols_ = cc ? cc : cols;
+    applyScrollbackLimits();
     syncLines();
     syncMouseEncoder();
     refreshCursor(false);
@@ -633,12 +631,31 @@ size_t VtermSession::takeFedBytes() {
     return n;
 }
 
+size_t VtermSession::scrollbackByteBudget(size_t lines, int cols) {
+    // A line cap of 0 still keeps the open page (existing tests rely on that).
+    // SIZE_MAX leaves the byte cap off so the line limit stays in charge.
+    if (lines == 0) return SIZE_MAX;
+    // About 16 bytes per cell plus a per-line overhead: enough for styled ASCII
+    // history, and far below an unlimited byte cap. Ghostty still prunes a page
+    // at a time, so the live size sits near this budget rather than on it.
+    const size_t c = static_cast<size_t>(std::max(cols, 1));
+    size_t bytes = lines * (c * 16 + 32);
+    const size_t floor = 1u << 20;  // 1 MiB so a small cap still holds a screen of history
+    if (bytes < floor) bytes = floor;
+    return bytes;
+}
+
+void VtermSession::applyScrollbackLimits() {
+    size_t n = sbLimit_;
+    sbByteLimit_ = scrollbackByteBudget(sbLimit_, cols_);
+    size_t bytes = sbByteLimit_;
+    ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes);
+    ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &n);
+}
+
 void VtermSession::setScrollbackLimit(size_t lines) {
     sbLimit_ = lines > kMaxScrollbackLines ? kMaxScrollbackLines : lines;
-    size_t n = sbLimit_;
-    size_t unlimited = SIZE_MAX;
-    ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &unlimited);
-    ghostty_terminal_set(g_->vt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &n);
+    applyScrollbackLimits();
     syncLines();
     damaged_ = true;
 }
@@ -1462,6 +1479,38 @@ size_t VtermSession::scrollbackBytesFull(size_t lines, int cols) {
     // order of magnitude the settings note uses; RSS is measured separately.
     const size_t c = static_cast<size_t>(std::max(cols, 1));
     return lines * c * 32 + lines * 64;
+}
+
+std::string VtermSession::exportScrollback(bool html) const {
+    GhosttyFormatter formatter = nullptr;
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, g_->vt) != GHOSTTY_SUCCESS || !formatter)
+        return {};
+    GhosttyFormatterFormat emit = html ? GHOSTTY_FORMATTER_FORMAT_HTML : GHOSTTY_FORMATTER_FORMAT_PLAIN;
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit);
+    bool unwrap = true;
+    bool trim = true;
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim);
+    GhosttySelection all{};
+    if (ghostty_terminal_select_all(g_->vt, &all) == GHOSTTY_SUCCESS)
+        ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &all);
+    uint8_t* ptr = nullptr;
+    size_t len = 0;
+    std::string out;
+    if (ghostty_formatter_format_alloc(formatter, nullptr, &ptr, &len) == GHOSTTY_SUCCESS && ptr) {
+        out.assign(reinterpret_cast<char*>(ptr), len);
+        ghostty_free(nullptr, ptr, len);
+    }
+    ghostty_formatter_free(formatter);
+    if (!html) return out;
+    // The formatter emits a fragment. Wrap it so a saved .html file opens with
+    // the terminal colours on a dark page.
+    std::string page = "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Lunduke Terminal scrollback</title>"
+                       "<style>body{background:#000;color:#ddd;font-family:monospace;white-space:pre-wrap}</style>"
+                       "</head><body>\n";
+    page += out;
+    page += "\n</body></html>\n";
+    return page;
 }
 
 }  // namespace lterm
