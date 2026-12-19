@@ -47,7 +47,7 @@ seq 1 12000
 sleep 2
 SETTLE
 run() {  # config-dir status-file
-    XDG_CONFIG_HOME=$1 timeout 60 "$bin" --profile plain --renderer cpu --stats-every 1 --on-exit close \
+    XDG_CONFIG_HOME=$1 timeout 60 "$bin" --standalone --profile plain --renderer cpu --stats-every 1 --on-exit close \
         -e sh "$tmp/settle.sh" "$2" "$settle_ms" 2>&1 | sed -n 's/^stats-mem .* tabs=[1-9][0-9]* .* sb-lines=\([0-9]*\) .*/\1/p' | tail -n 1
 }
 check() {  # name config-dir expected

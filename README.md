@@ -1,12 +1,12 @@
 # Lunduke Terminal
 
-A retro CRT-style terminal emulator for LCOS (C++17, gtkmm-3.0, libvterm), aiming to match the effects of Cool-Retro-Term without Qt.
+A retro CRT-style terminal emulator for LCOS (C++17, gtkmm-3.0, libghostty-vt), aiming to match the effects of Cool-Retro-Term without Qt.
 
 Version 1.1.0 is the default terminal emulator on LCOS 1.1.0.
 
-License: GPL-3.0-or-later (see `LICENSE`). Bundled libvterm 0.3.3 (`third_party/libvterm`) is MIT, Copyright Paul Evans; see `third_party/README.md`.
+License: GPL-3.0-or-later (see `LICENSE`). The VT engine is libghostty-vt 1.1.0 (MIT); see `third_party/README.md`.
 
-## Status: M6 in progress (branch `m6-ux`; M5 merged as PR #6)
+## Status: 1.1.0 on master
 
 M0 (the spike, PR #1) answered the feasibility questions; see
 [`docs/M0-RECOMMENDATION.md`](docs/M0-RECOMMENDATION.md). M1 checkpoint A: the GLSL effects run on a
@@ -65,7 +65,7 @@ as one string; the xfce4-terminal/gnome-terminal options `--tab`, `--window`, `-
 
 | Part | Where |
 |---|---|
-| libvterm + PTY session, scrollback, keyboard/mouse | `src/vterm_session.*`, `src/terminal_view.*` |
+| libghostty-vt + PTY session, scrollback, keyboard/mouse | `src/vterm_session.*`, `src/terminal_view.*` |
 | Selection, pointer→cell (curvature) | `src/selection.*` |
 | Glyph-cached grid painter, dirty rows | `src/grid_painter.*`, `src/grid.hpp` |
 | GLSL pipeline (GtkGLArea or headless EGL) | `src/gl_pipeline.*`, `src/gl_shaders.hpp`, `src/gl_effects.*` |
@@ -81,10 +81,8 @@ as one string; the xfce4-terminal/gnome-terminal options `--tab`, `--window`, `-
 
 ### Build
 
-Needs `libgtkmm-3.0-dev`, `libepoxy-dev`, `libegl-dev`, `libfontconfig-dev`, Meson, Ninja, g++, a C compiler, `patch` and Python 3.
-libvterm 0.3.3 is bundled in `third_party/libvterm` (pristine upstream source; MIT) and built as a static library with the
-patches in `third_party/libvterm-patches` applied at build time (`third_party/README.md`). `meson setup build -Dlibvterm=system`
-uses the installed `libvterm-dev` (>= 0.3) instead, without those patches.
+Needs `libgtkmm-3.0-dev`, `libepoxy-dev`, `libegl-dev`, `libfontconfig-dev`, Meson, Ninja, g++, curl, and Python 3.
+libghostty-vt 1.1.0 is fetched and linked statically (`third_party/ghostty-vt.pins`, `tools/build-libghostty-vt.sh`).
 No fonts are bundled. For the retro profiles, install `fonts-terminus` (or `fonts-terminus-otb`), `fonts-pc` and `fonts-3270`.
 Without them, the profiles fall back to DejaVu Sans Mono. See `docs/FONTS.md`.
 
@@ -117,13 +115,13 @@ Options: `--profile ID`, `--effects`/`--no-effects`, `--renderer auto|gl|cpu`, `
 `--effects-quality auto|full|reduced|static`, `--cpu-budget PCT` (software rendering only, percent of one core, default 15, 0 = off), `--frame`/`--no-frame`
 (bezel; amber/green/green-scanlines/vintage/paper-white only, ignored with a warning elsewhere), `--frame-size PX`
 (logical px, default 28), `--frame-color #RRGGBB`, `--frame-shininess 0..1` (reflection and
-highlights), `--rgb-shift X` (CRT `rbgShift`, 0 = off), `-T/--title TEXT` (also `--title=TEXT`), `--cwd DIR`, `--workdir DIR`, `--working-directory DIR` (also `--opt=DIR`), `-e COMMAND...` (one quoted string such as `-e "htop -d 5"` is split like a shell would; several words are passed to exec as they are), `-x COMMAND...`, `--execute COMMAND...`, `-- COMMAND...` (the rest of the line is the command, passed to exec), `--command=CMD`, `--tab`/`--window` (start the options of another window), `--geometry COLSxROWS[+X+Y]`, `--maximize`, `--fullscreen`, `-H`/`--hold`, `--zoom Z` (factor such as 1.5, or a level -7..7), `--class CLASS`, `--role ROLE`, `--disable-server` (accepted; every window is its own process), `--show-menubar`/`--hide-menubar`, `--effects-intensity 0..100`, `--crt-animation`/`--no-crt-animation`, `-h/--help` (all options and keys), `--version`.
+highlights), `--rgb-shift X` (CRT `rbgShift`, 0 = off), `-T/--title TEXT` (also `--title=TEXT`), `--cwd DIR`, `--workdir DIR`, `--working-directory DIR` (also `--opt=DIR`), `-e COMMAND...` (one quoted string such as `-e "htop -d 5"` is split like a shell would; several words are passed to exec as they are), `-x COMMAND...`, `--execute COMMAND...`, `-- COMMAND...` (the rest of the line is the command, passed to exec), `--command=CMD`, `--tab`/`--window` (start the options of another window), `--geometry COLSxROWS[+X+Y]`, `--maximize`, `--fullscreen`, `-H`/`--hold`, `--zoom Z` (factor such as 1.5, or a level -7..7), `--class CLASS`, `--role ROLE`, `--disable-server`/`--standalone`/`--new-process` (own process; a second launch otherwise opens a window in the running instance), `--show-menubar`/`--hide-menubar`, `--effects-intensity 0..100`, `--crt-animation`/`--no-crt-animation`, `-h/--help` (all options and keys), `--version`.
 An unknown option exits with status 2, and so does a bad value for `--renderer`, `--on-exit`, `--cursor-shape`
 or `--effects-quality`; other option values are not checked.
 A press on the bezel neither selects nor is reported to the application; a drag that leaves the
 glass clamps to the edge cells.
 Right-click opens a menu with Copy (greyed out without a selection), Paste, Select All, New Window,
-Find, Profile, CRT Effects, Effects Intensity, zoom, Fullscreen, Show Menubar and Preferences; when the
+Find, Profile, CRT Effects, Effects Intensity, zoom, Fullscreen, Show Menubar and Preferences. Over a URL or OSC 8 hyperlink the menu also shows Open Link and Copy Link. When the
 application uses the mouse, Shift+right-click opens it. Dropping files types their shell-quoted paths;
 dropping text pastes it (with the same confirmation as a paste).
 Keys: F11 toggles fullscreen (Shift/Ctrl/Alt/Super+F11 still reach the program). Font zoom: Ctrl+= or Ctrl++ (also keypad +)
@@ -136,7 +134,7 @@ mouse reporting. Windows: Ctrl+Shift+N opens a new window, Ctrl+Shift+W (or Ctrl
 (asking first if a program other than the shell runs in it), Ctrl+Shift+A selects all, Ctrl+Shift+M shows or hides the
 menubar; a hidden or minimized window does not animate. Search: Ctrl+Shift+F opens the search bar over the scrollback
 (matches highlighted, current one in orange, "N of M"); Enter goes to the next older match,
-Shift+Enter to the newer one, Escape closes. Settings: Ctrl+Shift+S opens a dialog for profile,
+Shift+Enter to the newer one, Escape closes. Match case, Whole word and Regex are toggles on the bar; an invalid regex shows "Invalid regex". File > Save Scrollback... (Ctrl+Shift+Alt+S) writes plain text or HTML with colours. Settings: Ctrl+Shift+S opens a dialog for profile,
 font and size (the size field shows the profile's own size; typing another size overrides it until the profile changes), effects quality, effects intensity, the CRT warm-up/power-off switch, scrollback lines and bezel; changes apply live to the window;
 "Save as default" writes them to the settings file (other keys are kept; a corrupt file is kept as `settings.ini.corrupt` and replaced). Defaults can be set in
 `~/.config/lunduke-terminal/settings.ini` (group `[terminal]`, keys `profile`, `effects`,
@@ -158,8 +156,8 @@ start with '.', have leading or trailing spaces, contain `/`, `\` or control cha
     build/lterm-m0-bench --bench --threads 1,4,8 --runs 5 --frames 30
     DISPLAY=:1 IDLE=1 tools/bench-m1.sh /tmp/bench build   # full M1 matrix (see docs/M1-BENCHMARKS.md)
 
-libvterm 0.3.3 (MIT, Copyright 2008 Paul Evans, <https://www.leonerd.org.uk/code/libvterm/>) is bundled in
-`third_party/libvterm` with local patches; see `third_party/README.md`.
+libghostty-vt 1.1.0 (MIT) is fetched at build time; see `third_party/README.md`.
+A second `lunduke-terminal` launch opens a new window in the running process. `--standalone` (also `--new-process` and `--disable-server`) starts a separate process, which is the form to use when a caller waits for the window to close.
 
 The effect maths follows cool-retro-term 1.2.0 (GPL-3.0-or-later, Filippo Scognamiglio);
 it was re-implemented here for C++ and GLSL 3.30 (both projects are GPL-3.0-or-later).

@@ -172,12 +172,17 @@ public:
     // covers `col`. startCol/endCol receive the span when non-null.
     std::string hyperlinkAt(long line, int col) const;
     std::string linkAt(long line, int col, int* startCol = nullptr, int* endCol = nullptr) const;
+    // Full history + screen. html=false is plain text; html=true is HTML with colours.
+    std::string exportScrollback(bool html) const;
 
     // Scrollback. Lines have global numbers. Screen row r is line topLine() + r while the
     // primary screen is showing. libghostty prunes history a page at a time, so the line cap
     // is a ceiling plus at most one page, not an exact count.
     void setScrollbackLimit(size_t lines);  // clamped to kMaxScrollbackLines
     size_t scrollbackLimit() const { return sbLimit_; }
+    size_t scrollbackByteLimit() const { return sbByteLimit_; }
+    // Byte budget derived from the line cap and the current column count.
+    static size_t scrollbackByteBudget(size_t lines, int cols);
     // Compress scrollback that has gone idle. Incremental does one bounded step
     // and returns true when another step is worth scheduling. Full scans once.
     bool compressScrollback(bool full = false);
@@ -238,6 +243,7 @@ private:
         bool ok = false;
     };
     void ensureGhost();
+    void applyScrollbackLimits();
     void pinAnchor();
     void syncLines();
     void refreshCursor(bool fromApp);
@@ -296,6 +302,7 @@ private:
     bool havePalette_ = false;
     float minFgGrey_ = 0.0f;
     size_t sbLimit_ = kDefaultScrollbackLines;
+    size_t sbByteLimit_ = 0;
     uint64_t compActivity_ = 0;
     bool compSettled_ = false;
     size_t fedBytes_ = 0;

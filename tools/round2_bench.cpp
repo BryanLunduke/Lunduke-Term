@@ -4,6 +4,7 @@
 #include "search.hpp"
 #include "vterm_session.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <malloc.h>
@@ -37,12 +38,17 @@ int main() {
     std::printf("rss base (100k lines, compressed): %ld kB, scrollback %zu bytes\n", base, s.scrollbackBytes());
 
     SearchIndex index;
+    long peak = base;
     while (!index.update(s, false, 0)) {
+        s.compressScrollback(true);
+        peak = std::max(peak, rssKb());
     }
+    s.compressScrollback(true);
     const auto matches = index.find(s, "fox");
     const long searched = rssKb();
-    std::printf("rss after search index (%zu matches, index %zu bytes): %ld kB, scrollback %zu bytes\n",
-                matches.size(), index.memoryBytes(), searched, s.scrollbackBytes());
+    peak = std::max(peak, searched);
+    std::printf("rss after search index (%zu matches, index %zu bytes): %ld kB, scrollback %zu bytes, peak %ld kB\n",
+                matches.size(), index.memoryBytes(), searched, s.scrollbackBytes(), peak);
 
     index.reset();
     s.compressScrollback(true);

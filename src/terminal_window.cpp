@@ -222,20 +222,27 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     closeSearch_.set_image_from_icon_name("window-close-symbolic");
     closeSearch_.set_relief(Gtk::RELIEF_NONE);
     closeSearch_.set_tooltip_text("Close (Escape)");
-    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&case_, &prev_, &next_, &closeSearch_}) w->set_can_focus(false);
+    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&case_, &word_, &regex_, &prev_, &next_, &closeSearch_})
+        w->set_can_focus(false);
     count_.set_width_chars(14);
     searchBox_.set_border_width(3);
     searchBox_.pack_start(entry_, false, false);
     searchBox_.pack_start(prev_, false, false);
     searchBox_.pack_start(next_, false, false);
     searchBox_.pack_start(case_, false, false);
+    searchBox_.pack_start(word_, false, false);
+    searchBox_.pack_start(regex_, false, false);
     searchBox_.pack_start(count_, false, false);
     searchBox_.pack_end(closeSearch_, false, false);
     searchBox_.set_no_show_all(true);
-    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&entry_, &prev_, &next_, &case_, &count_, &closeSearch_}) w->show();
+    for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&entry_, &prev_, &next_, &case_, &word_, &regex_, &count_,
+                                                             &closeSearch_})
+        w->show();
 
     entry_.signal_search_changed().connect(sigc::mem_fun(*this, &TerminalWindow::runSearch));
     case_.signal_toggled().connect(sigc::mem_fun(*this, &TerminalWindow::runSearch));
+    word_.signal_toggled().connect(sigc::mem_fun(*this, &TerminalWindow::runSearch));
+    regex_.signal_toggled().connect(sigc::mem_fun(*this, &TerminalWindow::runSearch));
     entry_.signal_activate().connect([this] {
         if (auto* v = currentView()) v->searchStep(true);
     });
@@ -562,6 +569,9 @@ const Gdk::ModifierType kCtrlShift = Gdk::CONTROL_MASK | Gdk::SHIFT_MASK;
 void TerminalWindow::buildMenubar() {
     Gtk::Menu& file = topMenu(menubar_, "File");
     item(file, "New Window", GDK_KEY_N, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::openNewWindow));
+    item(file, "Save Scrollback...", GDK_KEY_S, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK | Gdk::MOD1_MASK)
+        ->signal_activate()
+        .connect(sigc::mem_fun(*this, &TerminalWindow::saveScrollback));
     separator(file);
     item(file, "Close Window", GDK_KEY_W, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::requestClose));
 
@@ -757,11 +767,21 @@ void TerminalWindow::hideSearch() {
     }
 }
 
+SearchOptions TerminalWindow::searchOptions() const {
+    SearchOptions opt;
+    opt.caseSensitive = case_.get_active();
+    opt.wholeWord = word_.get_active();
+    opt.regex = regex_.get_active();
+    if (view_) opt.wordChars = view_->options().wordChars;
+    return opt;
+}
+
 void TerminalWindow::runSearch() {
     if (!searchShown()) return;
     if (auto* v = currentView()) {
-        v->prepareSearch(case_.get_active());  // start the cache even before the first letter
-        v->setSearch(entry_.get_text(), case_.get_active());
+        const SearchOptions opt = searchOptions();
+        v->prepareSearch(opt);  // start the cache even before the first letter
+        v->setSearch(entry_.get_text(), opt);
     }
     updateSearchStatus();
 }
@@ -776,6 +796,12 @@ void TerminalWindow::updateSearchStatus() {
         count_.set_text("Searching\u2026");
         return;
     }
+    if (!v->searchPatternOk()) {
+        count_.set_text("Invalid regex");
+        entry_.get_style_context()->add_class("error");
+        return;
+    }
+    entry_.get_style_context()->remove_class("error");
     if (v->searchCount() == 0) {
         count_.set_text("No matches");
         return;
@@ -783,6 +809,41 @@ void TerminalWindow::updateSearchStatus() {
     char t[64];
     std::snprintf(t, sizeof t, "%d of %d%s", v->searchIndex() + 1, v->searchCount(), v->searchCount() >= 10000 ? "+" : "");
     count_.set_text(t);
+}
+
+bool TerminalWindow::saveScrollbackTo(const std::string& path, bool html) {
+    if (!view_) return false;
+    const std::string text = view_->exportScrollback(html);
+    try {
+        Glib::file_set_contents(path, text);
+        return true;
+    } catch (const Glib::Error& e) {
+        std::fprintf(stderr, "lunduke-terminal: save scrollback: %s\n", e.what().c_str());
+        return false;
+    }
+}
+
+void TerminalWindow::saveScrollback() {
+    Gtk::FileChooserDialog dlg(*this, "Save Scrollback", Gtk::FILE_CHOOSER_ACTION_SAVE);
+    dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+    dlg.add_button("_Save", Gtk::RESPONSE_ACCEPT);
+    dlg.set_do_overwrite_confirmation(true);
+    dlg.set_current_name("scrollback.txt");
+    auto txt = Gtk::FileFilter::create();
+    txt->set_name("Plain text");
+    txt->add_pattern("*.txt");
+    auto html = Gtk::FileFilter::create();
+    html->set_name("HTML with colors");
+    html->add_pattern("*.html");
+    dlg.add_filter(txt);
+    dlg.add_filter(html);
+    if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
+    std::string path = dlg.get_filename();
+    const bool asHtml = dlg.get_filter() && dlg.get_filter()->get_name() == "HTML with colors";
+    if (asHtml && path.size() >= 4 && path.compare(path.size() - 4, 4, ".txt") == 0) path.replace(path.size() - 4, 4, ".html");
+    if (!asHtml && path.find('.') == std::string::npos) path += ".txt";
+    if (asHtml && path.find('.') == std::string::npos) path += ".html";
+    saveScrollbackTo(path, asHtml || (path.size() >= 5 && path.compare(path.size() - 5, 5, ".html") == 0));
 }
 
 // ---- keys ----
@@ -804,6 +865,10 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
                                       GDK_SUPER_MASK | GDK_HYPER_MASK | GDK_META_MASK);
     if (fsMods == 0 && ev->keyval == GDK_KEY_F11) {
         toggleFullscreen();
+        return true;
+    }
+    if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK) && k == GDK_KEY_s) {
+        saveScrollback();
         return true;
     }
     if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {

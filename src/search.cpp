@@ -21,11 +21,66 @@ std::string fold(const std::string& s, bool caseSensitive) {
 }  // namespace
 
 
+namespace {
+bool wordCharAt(const std::string& text, size_t byte, const std::string& extra) {
+    if (byte >= text.size()) return false;
+    const char* p = text.c_str() + byte;
+    const gunichar cp = g_utf8_get_char(p);
+    if (g_unichar_isalnum(cp) || cp == '_') return true;
+    if (cp < 128 && extra.find(static_cast<char>(cp)) != std::string::npos) return true;
+    return false;
+}
+
+bool wholeWordOk(const std::string& text, size_t pos, size_t len, const SearchOptions& opt) {
+    if (!opt.wholeWord) return true;
+    if (pos > 0) {
+        const char* prev = g_utf8_find_prev_char(text.c_str(), text.c_str() + pos);
+        if (prev && wordCharAt(text, static_cast<size_t>(prev - text.c_str()), opt.wordChars)) return false;
+    }
+    if (pos + len < text.size() && wordCharAt(text, pos + len, opt.wordChars)) return false;
+    return true;
+}
+
+GRegex* compileRegex(const std::string& query, const SearchOptions& opt) {
+    GRegexCompileFlags flags = static_cast<GRegexCompileFlags>(G_REGEX_OPTIMIZE);
+    if (!opt.caseSensitive) flags = static_cast<GRegexCompileFlags>(flags | G_REGEX_CASELESS);
+    GError* err = nullptr;
+    GRegex* re = g_regex_new(query.c_str(), flags, static_cast<GRegexMatchFlags>(0), &err);
+    if (err) {
+        g_error_free(err);
+        if (re) g_regex_unref(re);
+        return nullptr;
+    }
+    return re;
+}
+}  // namespace
+
+bool searchPatternValid(const std::string& query, const SearchOptions& opt) {
+    if (query.empty() || !opt.regex) return true;
+    if (!g_utf8_validate(query.c_str(), static_cast<gssize>(query.size()), nullptr)) return false;
+    GRegex* re = compileRegex(query, opt);
+    if (!re) return false;
+    g_regex_unref(re);
+    return true;
+}
+
 std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query, bool caseSensitive,
+                                 size_t maxMatches) {
+    SearchOptions opt;
+    opt.caseSensitive = caseSensitive;
+    return findAll(src, query, opt, maxMatches);
+}
+
+std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query, const SearchOptions& opt,
                                  size_t maxMatches) {
     std::vector<SearchMatch> out;
     if (query.empty() || !g_utf8_validate(query.c_str(), static_cast<gssize>(query.size()), nullptr)) return out;
-    const std::string q = fold(query, caseSensitive);
+    GRegex* re = nullptr;
+    if (opt.regex) {
+        re = compileRegex(query, opt);
+        if (!re) return out;
+    }
+    const std::string q = opt.regex ? query : fold(query, opt.caseSensitive);
     const int cols = src.cols();
     std::string text;
     std::vector<SelPos> cellOf;  // per byte of `text`: the cell it came from
@@ -44,7 +99,7 @@ std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query
                 std::string t = src.cellText(l, c);
                 if (t.empty() && wideJumpGap(src, l, c, end)) continue;
                 if (t.empty()) t = " ";
-                t = fold(t, caseSensitive);
+                t = fold(t, opt.regex ? true : opt.caseSensitive);
                 for (size_t i = 0; i < t.size(); ++i) {
                     cellOf.push_back(SelPos{l, c});
                     cellStart.push_back(i == 0);
@@ -54,21 +109,38 @@ std::vector<SearchMatch> findAll(const LineSource& src, const std::string& query
             if (!src.wrapped(l) || l + 1 >= end) break;
             ++l;
         }
-        size_t pos = 0;
-        while (out.size() < maxMatches && (pos = text.find(q, pos)) != std::string::npos) {
-            if (!cellStart[pos]) {  // inside a cell (folding changed a multi-byte character)
-                ++pos;
-                continue;
-            }
+        auto take = [&](size_t pos, size_t len) {
+            if (len == 0 || pos + len > cellOf.size() || !cellStart[pos]) return;
+            if (!wholeWordOk(text, pos, len, opt)) return;
             SearchMatch m;
             m.start = cellOf[pos];
-            m.end = cellOf[pos + q.size() - 1];
+            m.end = cellOf[pos + len - 1];
             if (src.cellWidth(m.end.line, m.end.col) == 2 && m.end.col + 1 < cols) ++m.end.col;
             out.push_back(m);
-            pos += q.size();
+        };
+        if (re) {
+            GMatchInfo* info = nullptr;
+            g_regex_match(re, text.c_str(), static_cast<GRegexMatchFlags>(0), &info);
+            while (info && g_match_info_matches(info) && out.size() < maxMatches) {
+                int s = 0, e = 0;
+                if (g_match_info_fetch_pos(info, 0, &s, &e) && e > s) take(static_cast<size_t>(s), static_cast<size_t>(e - s));
+                g_match_info_next(info, nullptr);
+            }
+            if (info) g_match_info_free(info);
+        } else {
+            size_t pos = 0;
+            while (out.size() < maxMatches && (pos = text.find(q, pos)) != std::string::npos) {
+                if (!cellStart[pos]) {  // inside a cell (folding changed a multi-byte character)
+                    ++pos;
+                    continue;
+                }
+                take(pos, q.size());
+                pos += std::max(q.size(), size_t{1});
+            }
         }
         line = l + 1;
     }
+    if (re) g_regex_unref(re);
     return out;
 }
 
@@ -271,10 +343,13 @@ size_t SearchIndex::memoryBytes() const {
 }
 
 namespace {
-// Matches of q in one chunk, in order.
-void findInChunk(const SearchIndex::Chunk& c, const std::string& q, int cols, long firstLine,
-                 std::vector<SearchMatch>& out) {
-    if (c.rows.empty() || c.text.size() < q.size()) return;
+// Matches of q in one chunk, in order. Regex walks each logical line so a
+// pattern cannot jump a newline. After each chunk the caller can recompress
+// history: this function only reads the cached text.
+void findInChunk(const SearchIndex::Chunk& c, const std::string& q, const SearchOptions& opt, GRegex* re,
+                 int cols, long firstLine, std::vector<SearchMatch>& out) {
+    if (c.rows.empty() || c.text.empty()) return;
+    if (!re && c.text.size() < q.size()) return;
     auto locate = [&](size_t pos, bool* start, bool* wide) {
         auto it = std::upper_bound(c.rows.begin(), c.rows.end(), pos,
                                    [](size_t p, const SearchIndex::Row& r) { return p < r.off; });
@@ -290,6 +365,36 @@ void findInChunk(const SearchIndex::Chunk& c, const std::string& q, int cols, lo
         *wide = (m & kWide) != 0;
         return SelPos{r.line, m & kColMask};
     };
+    auto take = [&](size_t pos, size_t len) {
+        if (len == 0 || pos + len > c.text.size()) return;
+        bool st, wide;
+        SearchMatch m;
+        m.start = locate(pos, &st, &wide);
+        if (!st) return;
+        if (!wholeWordOk(c.text, pos, len, opt)) return;
+        m.end = locate(pos + len - 1, &st, &wide);
+        if (wide && m.end.col + 1 < cols) ++m.end.col;
+        if (m.start.line >= firstLine) out.push_back(m);
+    };
+    if (re) {
+        size_t line0 = 0;
+        while (line0 < c.text.size()) {
+            size_t line1 = c.text.find('\n', line0);
+            if (line1 == std::string::npos) line1 = c.text.size();
+            const std::string line = c.text.substr(line0, line1 - line0);
+            GMatchInfo* info = nullptr;
+            g_regex_match(re, line.c_str(), static_cast<GRegexMatchFlags>(0), &info);
+            while (info && g_match_info_matches(info)) {
+                int s = 0, e = 0;
+                if (g_match_info_fetch_pos(info, 0, &s, &e) && e > s)
+                    take(line0 + static_cast<size_t>(s), static_cast<size_t>(e - s));
+                g_match_info_next(info, nullptr);
+            }
+            if (info) g_match_info_free(info);
+            line0 = line1 + 1;
+        }
+        return;
+    }
     const char* base = c.text.data();
     const size_t len = c.text.size();
     size_t pos = 0;
@@ -297,27 +402,36 @@ void findInChunk(const SearchIndex::Chunk& c, const std::string& q, int cols, lo
         const void* hit = memmem(base + pos, len - pos, q.data(), q.size());
         if (!hit) break;
         pos = static_cast<size_t>(static_cast<const char*>(hit) - base);
-        bool st, wide;
-        SearchMatch m;
-        m.start = locate(pos, &st, &wide);
+        bool st = false, wide = false;
+        locate(pos, &st, &wide);
         if (!st) {  // inside a cell (folding changed a multi-byte character)
             ++pos;
             continue;
         }
-        m.end = locate(pos + q.size() - 1, &st, &wide);
-        if (wide && m.end.col + 1 < cols) ++m.end.col;
-        if (m.start.line >= firstLine) out.push_back(m);
+        take(pos, q.size());
         pos += q.size();
     }
 }
 }  // namespace
 
 std::vector<SearchMatch> SearchIndex::find(const LineSource& src, const std::string& query, size_t maxMatches) const {
+    SearchOptions opt;
+    opt.caseSensitive = caseSensitive_;
+    return find(src, query, opt, maxMatches);
+}
+
+std::vector<SearchMatch> SearchIndex::find(const LineSource& src, const std::string& query, const SearchOptions& opt,
+                                           size_t maxMatches) const {
     std::vector<SearchMatch> out;
     if (query.empty() || maxMatches == 0 || query.find('\n') != std::string::npos ||
         !g_utf8_validate(query.c_str(), static_cast<gssize>(query.size()), nullptr))
         return out;
-    const std::string q = fold(query, caseSensitive_);
+    GRegex* re = nullptr;
+    if (opt.regex) {
+        re = compileRegex(query, opt);
+        if (!re) return out;
+    }
+    const std::string q = opt.regex ? query : fold(query, caseSensitive_);
     const int cols = src.cols();
     const long first = src.firstLine();
     // The part that is not cached (screen, the line wrapping onto it), read now.
@@ -329,18 +443,19 @@ std::vector<SearchMatch> SearchIndex::find(const LineSource& src, const std::str
     std::vector<std::vector<SearchMatch>> parts;
     size_t total = 0;
     std::vector<SearchMatch> part;
-    findInChunk(tail, q, cols, first, part);
+    findInChunk(tail, q, opt, re, cols, first, part);
     total += part.size();
     parts.push_back(std::move(part));
     for (size_t i = chunks_.size(); i-- > 0 && total < maxMatches;) {
         part.clear();
-        findInChunk(chunks_[i], q, cols, first, part);
+        findInChunk(chunks_[i], q, opt, re, cols, first, part);
         total += part.size();
         parts.push_back(std::move(part));
     }
     out.reserve(std::min(total, maxMatches));
     for (size_t i = parts.size(); i-- > 0;) out.insert(out.end(), parts[i].begin(), parts[i].end());
     if (out.size() > maxMatches) out.erase(out.begin(), out.begin() + static_cast<long>(out.size() - maxMatches));
+    if (re) g_regex_unref(re);
     return out;
 }
 

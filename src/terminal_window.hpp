@@ -76,7 +76,12 @@ public:
     bool searchShown() const { return searchBox_.get_visible(); }
     Gtk::SearchEntry& searchEntry() { return entry_; }
     Gtk::CheckButton& searchCase() { return case_; }
+    Gtk::CheckButton& searchWord() { return word_; }
+    Gtk::CheckButton& searchRegex() { return regex_; }
     std::string searchStatus() const { return count_.get_text(); }
+    SearchOptions searchOptions() const;
+    bool saveScrollbackTo(const std::string& path, bool html);
+    void saveScrollback();
 
     void showSettings();
     SettingsDialog* settingsDialog() { return settings_.get(); }
@@ -165,6 +170,8 @@ private:
     Gtk::Box searchBox_{Gtk::ORIENTATION_HORIZONTAL, 4};
     Gtk::SearchEntry entry_;
     Gtk::CheckButton case_{"Match case"};
+    Gtk::CheckButton word_{"Whole word"};
+    Gtk::CheckButton regex_{"Regex"};
     Gtk::Button prev_, next_, closeSearch_;
     Gtk::Label count_;
     std::unique_ptr<TerminalView> view_;

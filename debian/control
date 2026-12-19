@@ -37,7 +37,7 @@ Description: retro CRT-style terminal emulator
  Lunduke Terminal is a GTK 3 terminal emulator with the look of an old CRT
  monitor: phosphor glow, scanlines, burn-in, curvature, RGB shift and an
  optional monitor bezel. The effects run on OpenGL 3.3 with a C++ fallback.
- The default profile is a plain terminal without effects.
+ The default profile is amber, a CRT look with phosphor glow.
  .
  This is the default terminal on LCOS 1.1.0. It provides the
  x-terminal-emulator alternative and an XFCE preferred-application helper.
