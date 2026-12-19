@@ -5,6 +5,7 @@
 
 #include "effects.hpp"
 #include "profiles.hpp"
+#include "retro_audio.hpp"
 
 #include <cstdint>
 #include <string>
@@ -71,6 +72,22 @@ struct SettingsValues {
     bool crtAnimation = true;
     bool hasMenubar = false;
     bool menubar = true;
+    bool hasRetroAudio = false;
+    bool retroAudio = false;
+    bool hasRetroVolume = false;
+    int retroVolume = 40;
+    bool hasKeyClick = false;
+    std::string keyClick = "off";
+    bool hasBellSound = false;
+    std::string bellSound = "off";
+    bool hasCrtSounds = false;
+    bool crtSounds = true;
+    bool hasChannelStatic = false;
+    bool channelStatic = true;
+    bool hasCursorTrail = false;
+    bool cursorTrail = false;
+    bool hasScreensaver = false;
+    int screensaverMin = 0;
     std::vector<std::string> warnings;
 };
 

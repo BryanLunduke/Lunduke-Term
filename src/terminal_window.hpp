@@ -3,6 +3,7 @@
 #pragma once
 
 #include "profile_editor.hpp"
+#include "profile_gallery.hpp"
 #include "terminal_view.hpp"
 
 #include <gtkmm.h>
@@ -85,6 +86,9 @@ public:
 
     void showSettings();
     SettingsDialog* settingsDialog() { return settings_.get(); }
+    void showProfileGallery();
+    ProfileGallery* profileGallery() { return gallery_.get(); }
+    void degauss();
     Gtk::MessageDialog* confirmDialog() { return confirmDialog_.get(); }  // tests
     void showAbout();
     // Applies the dialog's options to the terminal.
@@ -167,6 +171,11 @@ private:
     Gtk::MenuBar menubar_;
     Gtk::Overlay overlay_;
     Gtk::DrawingArea animArea_;
+    Gtk::DrawingArea funArea_;
+    bool onFunTick();
+    bool onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr);
+    void syncFunOverlay();
+    sigc::connection funTimer_;
     Gtk::Box searchBox_{Gtk::ORIENTATION_HORIZONTAL, 4};
     Gtk::SearchEntry entry_;
     Gtk::CheckButton case_{"Match case"};
@@ -176,11 +185,13 @@ private:
     Gtk::Label count_;
     std::unique_ptr<TerminalView> view_;
     std::unique_ptr<SettingsDialog> settings_;
+    std::unique_ptr<ProfileGallery> gallery_;
     // Menubar items whose state follows the terminal (syncMenus).
     Gtk::CheckMenuItem* miMenubar_ = nullptr;
     Gtk::CheckMenuItem* miEffects_ = nullptr;
     Gtk::CheckMenuItem* miFullscreen_ = nullptr;
     Gtk::MenuItem* miCopy_ = nullptr;
+    Gtk::MenuItem* miDegauss_ = nullptr;
     Gtk::Menu profileMenu_, intensityMenu_;
     bool syncing_ = false;
     bool iconified_ = false, obscured_ = false, mapped_ = false, fullscreen_ = false;
@@ -202,6 +213,13 @@ public:
     // I10: one slider for every CRT effect (0-100 %), and the I2 warm-up / power-off animation.
     Gtk::Scale intensity{Gtk::ORIENTATION_HORIZONTAL};
     Gtk::CheckButton crtAnimation{"CRT warm-up and power-off animation"};
+    Gtk::CheckButton retroAudio{"Retro audio"};
+    Gtk::Scale retroVolume{Gtk::ORIENTATION_HORIZONTAL};
+    Gtk::ComboBoxText keyClick, bellSound, screensaver;
+    Gtk::CheckButton crtSounds{"CRT power-on and degauss sounds"};
+    Gtk::CheckButton channelStatic{"Channel-change static"};
+    Gtk::CheckButton cursorTrail{"Phosphor cursor trail"};
+    Gtk::Button galleryBtn{"Profile Gallery..."};
     // Hidden: settings are saved as they change now (auto-save). Kept so the tests' clicks and
     // the explicit save still work.
     Gtk::Button save{"Save as default"};

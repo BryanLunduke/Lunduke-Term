@@ -28,6 +28,8 @@ xvfb-run -a -s "-screen 0 1280x1024x24" meson test -C build --print-errorlogs
 | `instance` | single-instance CLI forwarding and `--standalone`; skips without `$DISPLAY` | yes |
 | `wave2` | inline cell storage, incremental scrollback reads, shader cache key/fallback, GPU glyph atlas packing and CPU parity | no (EGL) |
 | `wave2-ui` | instant keystroke echo, frame-clock idle stop, resize coalescing, plain/modern skip GL; skips without `$DISPLAY` | yes |
+| `wave3` | retro audio PCM synthesis and silent fallback, degauss/static/trail/screensaver lifecycle, new presets, fun settings keys | no |
+| `wave3-ui` | degauss/static idle-stop, screensaver wake, Profile Gallery, Preferences fun controls, vt100-white/trs-80/teletype; skips without `$DISPLAY` | yes |
 
 Sanitizer build (what the CI `sanitizers` job runs):
 

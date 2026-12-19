@@ -58,9 +58,10 @@ effects_lib = static_library('lterm-effects',
   'src/effects.cpp', 'src/thread_pool.cpp',
   'src/grid_painter.cpp', 'src/synthetic_frame.cpp', 'src/profiles.cpp',
   'src/font_resolve.cpp', 'src/effects_governor.cpp', 'src/custom_profiles.cpp',
-  'src/settings_load.cpp', 'src/crt_animation.cpp',
+  'src/settings_load.cpp', 'src/crt_animation.cpp', 'src/retro_audio.cpp', 'src/fun_effects.cpp',
   link_whole : cpu_effects_lib,
-  dependencies : [pangocairo_dep, threads_dep, fontconfig_dep, glib_dep])
+  dependencies : [pangocairo_dep, threads_dep, fontconfig_dep, glib_dep,
+                  meson.get_compiler('cpp').find_library('dl')])
 
 gl_lib = static_library('lterm-gl', 'src/gl_effects.cpp', 'src/gl_pipeline.cpp', 'src/shader_cache.cpp',
   'src/gpu_grid.cpp',
@@ -72,12 +73,13 @@ vterm_lib = static_library('lterm-vterm', 'src/vterm_session.cpp', 'src/selectio
 # The GTK sources. The app, the GTK tests and the window benches all compile these (the
 # tests with their own sanitizer flags), so every target takes the same list and a new
 # source cannot be left out of one of them (the M5 benches once failed to link that way).
-gui_srcs = files('src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp', 'src/settings_style.cpp')
+gui_srcs = files('src/terminal_view.cpp', 'src/terminal_window.cpp', 'src/profile_editor.cpp', 'src/settings_style.cpp',
+  'src/profile_gallery.cpp')
 
 lterm_exe = executable('lunduke-terminal',
   'src/main.cpp', 'src/cli.cpp', gui_srcs,
   link_with : [effects_lib, gl_lib, vterm_lib],
-  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep, meson.get_compiler('cpp').find_library('dl')],
   install : true)
 
 # Desktop integration (installed by `meson install`; see docs/PACKAGING.md).
@@ -247,3 +249,12 @@ wave2_ui_exe = executable('wave2_ui_test', 'tests/wave2_ui_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('wave2-ui', wave2_ui_exe, env : view_env, timeout : 120, is_parallel : false)
+test('wave3', executable('wave3_test', 'tests/wave3_test.cpp',
+  include_directories : inc, link_with : effects_lib,
+  dependencies : [pangocairo_dep, threads_dep, glib_dep, meson.get_compiler('cpp').find_library('dl')]),
+  timeout : 60, env : test_env)
+wave3_ui_exe = executable('wave3_ui_test', 'tests/wave3_ui_test.cpp', gui_srcs,
+  include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep,
+                  meson.get_compiler('cpp').find_library('dl')])
+test('wave3-ui', wave3_ui_exe, env : view_env, timeout : 120, is_parallel : false)

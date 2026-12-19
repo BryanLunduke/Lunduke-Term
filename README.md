@@ -74,6 +74,7 @@ Wave 2: keystroke echo bypasses the CRT 30 fps cap; redraws follow the GTK frame
 | C++ fallback effects, row-parallel | `src/effects.*`, `src/cpu_effects.*`, `src/thread_pool.*` |
 | Profiles and palettes | `src/profiles.*` |
 | Window: one terminal, menubar, search bar, settings dialog, CRT warm-up/power-off | `src/terminal_window.*`, `src/crt_animation.*` |
+| Optional retro audio, degauss, trails, screensaver, profile gallery | `src/retro_audio.*`, `src/fun_effects.*`, `src/profile_gallery.*` |
 | Command line (`-e` splitting, `--geometry`, `--zoom`, `--tab`/`--window`) | `src/cli.*` |
 | Scrollback search (wrap-joined, case-folded) | `src/search.*` |
 | Desktop file, XFCE helper, metainfo, icon; Debian package 1.1.0-4 | `data/`, `debian/`, `packaging/build-deb.sh`, `docs/PACKAGING.md` |
@@ -142,7 +143,11 @@ font and size (the size field shows the profile's own size; typing another size 
 `~/.config/lunduke-terminal/settings.ini` (group `[terminal]`, keys `profile`, `effects`,
 `renderer`, `threads`, `effects-fps`, `max-fps`, `pause-unfocused`, `font`, `font-px`,
 `scrollback-lines`, `login-shell`, `cwd`, `on-exit`, `bell`, `cursor-shape`, `cursor-blink`, `word-chars`,
-`effects-quality`, `effects-intensity`, `crt-animation`, `menubar`, `cpu-budget`, `frame`, `frame-size`, `frame-color`, `frame-shininess`, `rgb-shift`).
+`effects-quality`, `effects-intensity`, `crt-animation`, `menubar`, `cpu-budget`, `frame`, `frame-size`, `frame-color`, `frame-shininess`, `rgb-shift`,
+`retro-audio` (default false), `retro-volume`, `key-click` (`off`/`thock`/`model-m`), `bell-sound` (`off`/`urgent`/`vt100`/`apple-ii`/`synth`),
+`crt-sounds`, `channel-static`, `cursor-trail`, `screensaver-min` (`0`/`5`/`10`/`15`)).
+View > Degauss (Ctrl+Shift+D) runs a short CRT degauss. View > Profile Gallery... opens preview cards for every look.
+Wave 3 adds `vt100-white`, `trs-80` and `teletype`. Fun audio stays off until you turn it on.
 Custom profiles: in Settings, "New..." starts from plain, "Copy to custom profile..." starts from the
 selected profile, and "Edit...", "Rename..." and "Delete" work on custom profiles only (built-ins are
 read-only). Each one is a file `~/.config/lunduke-terminal/profiles/NAME.ini` (`$XDG_CONFIG_HOME`;

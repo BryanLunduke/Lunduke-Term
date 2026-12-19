@@ -72,6 +72,27 @@ constexpr std::array<Color8, 16> kPaperWhite{{
     {0x70, 0x74, 0x7c}, {0xe4, 0x78, 0x78}, {0x8c, 0xd4, 0x8c}, {0xe8, 0xd8, 0x88},
     {0x88, 0xa8, 0xe8}, {0xc8, 0x98, 0xd4}, {0x88, 0xd8, 0xe0}, {0xf8, 0xfa, 0xff},
 }};
+// DEC VT100 P4: cooler, slightly greener white than paper-white.
+constexpr std::array<Color8, 16> kVt100White{{
+    {0x00, 0x00, 0x00}, {0xb0, 0x50, 0x48}, {0x58, 0xa4, 0x62}, {0xb0, 0xa4, 0x54},
+    {0x4c, 0x74, 0xb4}, {0x94, 0x68, 0xa4}, {0x4c, 0xa4, 0xac}, {0xd4, 0xdc, 0xd8},
+    {0x6c, 0x78, 0x74}, {0xe0, 0x7c, 0x74}, {0x88, 0xd8, 0x90}, {0xe4, 0xdc, 0x8c},
+    {0x84, 0xac, 0xec}, {0xc4, 0x9c, 0xd8}, {0x84, 0xdc, 0xe4}, {0xf4, 0xfc, 0xf8},
+}};
+// TRS-80 silver-white: cooler, slightly dimmer than P4.
+constexpr std::array<Color8, 16> kTrs80{{
+    {0x00, 0x00, 0x00}, {0xa8, 0x54, 0x50}, {0x54, 0x9c, 0x68}, {0xa8, 0x9c, 0x58},
+    {0x50, 0x6c, 0xa8}, {0x90, 0x64, 0x9c}, {0x50, 0x9c, 0xa4}, {0xc8, 0xcc, 0xd0},
+    {0x68, 0x6c, 0x70}, {0xd8, 0x80, 0x7c}, {0x84, 0xcc, 0x94}, {0xdc, 0xd0, 0x90},
+    {0x80, 0xa0, 0xdc}, {0xbc, 0x94, 0xcc}, {0x80, 0xcc, 0xd4}, {0xec, 0xf0, 0xf4},
+}};
+// Teletype: dark ink on cream; ANSI colours stay readable as ink, not phosphor.
+constexpr std::array<Color8, 16> kTeletype{{
+    {0x2a, 0x24, 0x18}, {0x8a, 0x2a, 0x22}, {0x2e, 0x5a, 0x28}, {0x7a, 0x5a, 0x18},
+    {0x24, 0x3e, 0x72}, {0x5a, 0x32, 0x62}, {0x1e, 0x56, 0x58}, {0x3a, 0x34, 0x28},
+    {0x5a, 0x52, 0x44}, {0xb0, 0x3c, 0x30}, {0x3e, 0x78, 0x34}, {0x9a, 0x74, 0x22},
+    {0x32, 0x54, 0x92}, {0x74, 0x44, 0x7c}, {0x2a, 0x70, 0x72}, {0x1c, 0x18, 0x10},
+}};
 
 // Monochrome phosphor palette: brightness is all that survives the tint, so give every colour
 // a readable grey level and keep bright colours brighter than normal ones. Colour 0 (black)
@@ -525,6 +546,78 @@ std::vector<Profile> makeProfiles() {
         p.termCols = 40;
         p.termRows = 24;
         setFonts(p, {{"Px IBM CGA", 16}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // Classic DEC VT100: crisp P4 white phosphor, modest curvature, readable scanlines.
+        Profile p = amber;
+        p.id = "vt100-white";
+        p.label = "VT100 white";
+        p.fx.fontColor = hex(0xe8f0ea);
+        p.fx.chromaColor = 0.0f;
+        p.fx.ambientLight = 0.10f;
+        p.fx.bloom = 0.28f;
+        p.fx.burnIn = 0.18f;
+        p.fx.flickering = 0.03f;
+        p.fx.glowingLine = 0.04f;
+        p.fx.horizontalSync = 0.0f;
+        p.fx.jitter = 0.04f;
+        p.fx.rasterization = 1;
+        p.fx.rasterizationIntensity = 0.45f;
+        p.fx.rgbShift = 0.0f;
+        p.fx.screenCurvature = 0.18f;
+        p.fx.staticNoise = 0.03f;
+        p.fx.frameColor = hex(0xc4c0b4);
+        p.palette = phosphorPalette(kVt100White);
+        p.fg = Color8{0xf4, 0xfc, 0xf8};
+        p.cursor = p.fg;
+        setFonts(p, {{"Px IBM VGA8", 16}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // Radio Shack TRS-80 Model I/III: cool silver-white phosphor, short persistence.
+        Profile p = amber;
+        p.id = "trs-80";
+        p.label = "TRS-80 silver";
+        p.fx.fontColor = hex(0xd4dce4);
+        p.fx.chromaColor = 0.0f;
+        p.fx.ambientLight = 0.08f;
+        p.fx.bloom = 0.22f;
+        p.fx.burnIn = 0.10f;
+        p.fx.flickering = 0.04f;
+        p.fx.glowingLine = 0.03f;
+        p.fx.horizontalSync = 0.02f;
+        p.fx.jitter = 0.05f;
+        p.fx.rasterization = 1;
+        p.fx.rasterizationIntensity = 0.55f;
+        p.fx.rgbShift = 0.0f;
+        p.fx.screenCurvature = 0.22f;
+        p.fx.staticNoise = 0.04f;
+        p.fx.frameColor = hex(0xb8b4ac);
+        p.palette = phosphorPalette(kTrs80);
+        p.fg = Color8{0xec, 0xf0, 0xf4};
+        p.cursor = p.fg;
+        setFonts(p, {{"Px IBM CGA", 16}}, kTerminus);
+        v.push_back(p);
+    }
+    {
+        // Warm tractor-feed paper: cream / green-bar, dark ink, no CRT tube.
+        Profile p;
+        p.id = "teletype";
+        p.label = "Teletype paper";
+        p.effects = false;
+        p.fx = EffectParams{};
+        p.fx.rasterization = 0;
+        p.fx.screenCurvature = 0.0f;
+        p.palette = kTeletype;
+        p.fg = Color8{0x2a, 0x24, 0x18};
+        p.bg = Color8{0xf3, 0xe6, 0xc4};
+        p.cursor = Color8{0x2a, 0x24, 0x18};
+        setFonts(p, {{"Liberation Mono", 0}, {"DejaVu Sans Mono", 0}}, {{"Monospace", 0}});
+        p.fontPx = 16;
+        p.crtAspect = false;
+        p.marginFrac = 0.0f;
+        p.marginMinPx = 8;
         v.push_back(p);
     }
     {

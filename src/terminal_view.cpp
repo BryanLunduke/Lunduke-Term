@@ -302,6 +302,7 @@ TerminalView::~TerminalView() {
         const pid_t left = session_->hangup(0);
         if (left > 0) reapInBackground(left, kHangupGraceMs);
     }
+    saverIdle_.disconnect();
     writeWatch_.disconnect();
     searchRefresh_.disconnect();
     searchWork_.disconnect();
@@ -433,7 +434,8 @@ void TerminalView::onBell() {
     const double t = nowMs();
     if (t - lastBellMs_ < 200.0) return;  // rate limit: `yes $'\a'` must not strobe
     lastBellMs_ = t;
-    if (opts_.bellAudible && get_window()) get_window()->beep();
+    if (opts_.retroAudio && opts_.bellSound != "off") RetroAudio::instance().playBell();
+    else if (opts_.bellAudible && get_window()) get_window()->beep();
     if (opts_.bellVisual) {
         bellFlash_ = true;
         contentDirty_ = true;
@@ -543,11 +545,13 @@ void TerminalView::applyColors() {
                                 : opts_.cursorShape == "bar"    ? CursorShape::Bar
                                                                  : CursorShape::Block,
                                opts_.cursorBlink);
+    applyFunOptions(opts_);
 }
 
 void TerminalView::setProfile(const std::string& id) {
     const Profile* p = findProfile(id);
     if (!p) return;
+    const bool switched = profile_.id != id;
     profile_ = *p;
     applyTubeOverrides(profile_, opts_.tube);
     zoomPx_ = 0;  // perf step 1: a new profile starts at its own size
@@ -560,6 +564,7 @@ void TerminalView::setProfile(const std::string& id) {
     updateContent();
     requestFrame();
     updateAnimation();
+    if (switched) startChannelStatic();
     signalStateChanged.emit();
 }
 
@@ -796,6 +801,7 @@ bool TerminalView::onDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count());
         }
         lastFrameMs_ = t;
+        gpuDirty_ = false;  // CPU path never consumes the GL atlas flag
     }
     // The surfaces are in device pixels; GTK's context is in logical ones (device scale).
     cairo_t* c = cr->cobj();
@@ -989,6 +995,21 @@ bool TerminalView::updateContent() {
     // margins need it here. The visual bell inverts the cells and the margins.
     if (bellFlash_)
         for (Cell& cell : next_.cells) std::swap(cell.fg, cell.bg);
+    // Teletype tractor-feed: faint green-bar rows on the cream paper.
+    if (profile_.id == "teletype") {
+        for (int r = 0; r < next_.rows; ++r) {
+            if ((r % 2) != 0) continue;
+            for (int c = 0; c < next_.cols; ++c) {
+                Cell& cell = next_.at(r, c);
+                if (cell.bg.r > 200 && cell.bg.g > 180) {
+                    cell.bg.r = static_cast<uint8_t>(cell.bg.r * 0.82f + 0x8a * 0.18f);
+                    cell.bg.g = static_cast<uint8_t>(cell.bg.g * 0.82f + 0xc4 * 0.18f);
+                    cell.bg.b = static_cast<uint8_t>(cell.bg.b * 0.82f + 0x6a * 0.18f);
+                }
+            }
+        }
+        fullRepaint_ = true;
+    }
     const bool inverse = session_->reverseVideo() != bellFlash_;
     if (inverse != inverseShown_) {
         inverseShown_ = inverse;
@@ -1029,6 +1050,11 @@ bool TerminalView::updateContent() {
         cairo_destroy(c);
     }
     std::swap(cur_, next_);
+    fun_.noteCursor(cur_.cursorRow, cur_.cursorCol, nowMs());
+    if (fun_.animating()) {
+        ensureFrameClock();
+        signalFunChanged.emit();
+    }
     gpuDirty_ = true;
     fullRepaint_ = false;
     int y0 = 0, y1 = h_;
@@ -1052,6 +1078,8 @@ bool TerminalView::updateContent() {
         const int ly0 = y0 / scale_, ly1 = (y1 + scale_ - 1) / scale_;  // logical
         area_.queue_draw_area(0, ly0, lw_, ly1 - ly0);
         srcDirtyY0_ = srcDirtyY1_ = 0;  // the plain view reads src_ directly
+        gpuDirty_ = false;
+        effectsSourceStale_ = false;
     }
     return true;
 }
@@ -1104,7 +1132,7 @@ void TerminalView::requestFrame(bool interactive) {
         ++stats_.interactiveFrames;
         interactiveEcho_ = false;
         onFrameTimer();
-        if (animationWanted()) ensureFrameClock();
+        if (animationWanted() || funTickWanted()) ensureFrameClock();
         return;
     }
     ensureFrameClock();
@@ -1113,7 +1141,7 @@ void TerminalView::requestFrame(bool interactive) {
 }
 
 bool TerminalView::onFrameClock(const Glib::RefPtr<Gdk::FrameClock>&) {
-    if (syncHold_) return contentDirty_ || animationWanted();
+    if (syncHold_) return contentDirty_ || animationWanted() || funTickWanted();
     if (!visible_) {
         frameTickId_ = 0;
         return false;
@@ -1141,9 +1169,13 @@ bool TerminalView::onFrameClock(const Glib::RefPtr<Gdk::FrameClock>&) {
     } else {
         animTickOn_ = false;
     }
+    if (funTickWanted()) {
+        fun_.tick(nowMs());
+        signalFunChanged.emit();
+    }
     const bool waitingContent =
         (contentDirty_ || fullRepaint_ || effectsSourceStale_ || gpuDirty_) && visible_;
-    if (!waitingContent && !animationWanted() && !interactiveEcho_) {
+    if (!waitingContent && !animationWanted() && !funTickWanted() && !interactiveEcho_) {
         frameTickId_ = 0;
         return false;  // idle: stop ticking so CPU stays at zero
     }
@@ -1167,6 +1199,8 @@ bool TerminalView::animationWanted() const {
     const float fade = fx_.burnInFadeMs();
     return fade > 0 && nowMs() < lastContentMs_ + fade + 100.0;
 }
+
+bool TerminalView::funTickWanted() const { return visible_ && fun_.animating(); }
 
 double TerminalView::baseTickIntervalMs() const {
     const double base = 1000.0 / std::max(1, opts_.effectsFps);
@@ -1494,6 +1528,8 @@ void TerminalView::ensureWriteWatch() {
 void TerminalView::sendKeyInput() {
     snapToBottom();
     noteBlinkActivity();
+    noteUserActivity();
+    RetroAudio::instance().playKeyClick();
     interactiveUntilMs_ = nowMs() + 80.0;
     interactiveEcho_ = true;
     if (blinkOff_) {  // typing shows the cursor immediately
@@ -1659,6 +1695,7 @@ bool TerminalView::mouseReporting(guint state) const {
 }
 
 bool TerminalView::onButtonPress(GdkEventButton* ev) {
+    noteUserActivity();
     if (mode_ == Mode::Gl && gl_) gl_->grab_focus();
     else area_.grab_focus();
     int row, col;
@@ -1701,6 +1738,7 @@ bool TerminalView::onButtonPress(GdkEventButton* ev) {
         pasteClipboard(true);
         return true;
     }
+    noteUserActivity();
     if (ev->button == 3 && ev->type == GDK_BUTTON_PRESS) {
         showContextMenu(ev);
         return true;
@@ -1728,6 +1766,9 @@ void TerminalView::buildContextMenu() {
     menu_.append(menuMenubar_);
     sep();
     menu_.append(menuSettings_);
+    auto* degaussItem = Gtk::manage(new Gtk::MenuItem("_Degauss", true));
+    menu_.append(*degaussItem);
+    degaussItem->signal_activate().connect([this] { startDegauss(); });
     menu_.show_all();
     menu_.attach_to_widget(*this);
     menuOpenLink_.signal_activate().connect([this] {
@@ -1970,6 +2011,7 @@ bool TerminalView::onScroll(GdkEventScroll* ev) {
 }
 
 bool TerminalView::onKey(GdkEventKey* ev) {
+    noteUserActivity();
     const guint ctrlShift = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
     const guint mods = ev->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK);
     if (mods == ctrlShift) {
@@ -1980,6 +2022,10 @@ bool TerminalView::onKey(GdkEventKey* ev) {
         }
         if (k == GDK_KEY_p) {  // next profile: the built-ins, then the custom ones (PR #7 review)
             setProfile(nextProfileId(profile_.id));
+            return true;
+        }
+        if (k == GDK_KEY_d) {  // Wave 3: manual CRT degauss
+            startDegauss();
             return true;
         }
         if (k == GDK_KEY_c) {
@@ -2479,6 +2525,100 @@ void TerminalView::applyLiveExtras(const std::string& cursorShape, bool cursorBl
 void TerminalView::setFrame(int frame) {
     opts_.tube.frame = frame;
     setProfile(profile_.id);  // re-applies the tube overrides
+}
+
+void TerminalView::syncFunAudio() {
+    RetroAudioConfig c;
+    c.enabled = opts_.retroAudio;
+    c.volume = opts_.retroVolume;
+    parseKeyClickStyle(opts_.keyClick, c.keyClick);
+    parseBellSound(opts_.bellSound, c.bell);
+    c.crtSounds = opts_.crtSounds;
+    RetroAudio::instance().configure(c);
+}
+
+void TerminalView::armScreensaverWatch() {
+    saverIdle_.disconnect();
+    if (opts_.screensaverMin <= 0) {
+        fun_.wakeScreensaver();
+        return;
+    }
+    saverIdle_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalView::onSaverIdle), 1000);
+}
+
+bool TerminalView::onSaverIdle() {
+    bool reduced = false;
+    if (auto s = Gtk::Settings::get_default())
+        reduced = !s->property_gtk_enable_animations().get_value();
+    fun_.setReducedMotion(reduced);
+    if (fun_.idleDue(nowMs()) && visible_) {
+        fun_.tick(nowMs());
+        ensureFrameClock();
+        signalFunChanged.emit();
+    }
+    return opts_.screensaverMin > 0;
+}
+
+void TerminalView::applyFunOptions(const ViewOptions& o) {
+    opts_.retroAudio = o.retroAudio;
+    opts_.retroVolume = o.retroVolume;
+    opts_.keyClick = o.keyClick;
+    opts_.bellSound = o.bellSound;
+    opts_.crtSounds = o.crtSounds;
+    opts_.channelStatic = o.channelStatic;
+    opts_.cursorTrail = o.cursorTrail;
+    opts_.screensaverMin = o.screensaverMin;
+    bool reduced = false;
+    if (auto s = Gtk::Settings::get_default())
+        reduced = !s->property_gtk_enable_animations().get_value();
+    fun_.setReducedMotion(reduced);
+    fun_.setCursorTrail(opts_.cursorTrail);
+    fun_.setChannelStatic(opts_.channelStatic);
+    fun_.setScreensaverMinutes(opts_.screensaverMin);
+    fun_.noteActivity(nowMs());
+    syncFunAudio();
+    armScreensaverWatch();
+}
+
+void TerminalView::startDegauss() {
+    if (!effectsOn_) return;
+    bool reduced = false;
+    if (auto s = Gtk::Settings::get_default())
+        reduced = !s->property_gtk_enable_animations().get_value();
+    fun_.setReducedMotion(reduced);
+    fun_.startDegauss(nowMs());
+    RetroAudio::instance().playDegaussHum();
+    noteUserActivity();
+    if (fun_.animating()) {
+        ensureFrameClock();
+        signalFunChanged.emit();
+    }
+}
+
+void TerminalView::startChannelStatic() {
+    bool reduced = false;
+    if (auto s = Gtk::Settings::get_default())
+        reduced = !s->property_gtk_enable_animations().get_value();
+    fun_.setReducedMotion(reduced);
+    fun_.startChannelStatic(nowMs());
+    if (fun_.animating()) {
+        ensureFrameClock();
+        signalFunChanged.emit();
+    }
+}
+
+void TerminalView::noteUserActivity() {
+    const bool wasSaver = fun_.screensaverActive();
+    fun_.noteActivity(nowMs());
+    if (wasSaver) signalFunChanged.emit();
+}
+
+void TerminalView::cellPixelOrigin(int& x, int& y, int& cellW, int& cellH) const {
+    const int s = std::max(1, scale_);
+    cellW = painter_ ? std::max(1, painter_->cellWidth() / s) : 8;
+    cellH = painter_ ? std::max(1, painter_->cellHeight() / s) : 16;
+    x = marginX_ / s;
+    y = marginY_ / s;
 }
 
 }  // namespace lterm

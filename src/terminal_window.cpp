@@ -6,7 +6,9 @@
 
 #include "crt_animation.hpp"
 #include "custom_profiles.hpp"
+#include "fun_effects.hpp"
 #include "grid_painter.hpp"
+#include "retro_audio.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <glib/gstdio.h>
@@ -75,6 +77,14 @@ bool saveSettings(const ViewOptions& o, const std::string& path, std::string* er
         kf.set_boolean(g, "confirm-paste", o.confirmPaste);
         kf.set_integer(g, "effects-intensity", o.effectsIntensity);
         kf.set_boolean(g, "crt-animation", o.crtAnimation);
+        kf.set_boolean(g, "retro-audio", o.retroAudio);
+        kf.set_integer(g, "retro-volume", std::clamp(o.retroVolume, 0, 100));
+        kf.set_string(g, "key-click", o.keyClick);
+        kf.set_string(g, "bell-sound", o.bellSound);
+        kf.set_boolean(g, "crt-sounds", o.crtSounds);
+        kf.set_boolean(g, "channel-static", o.channelStatic);
+        kf.set_boolean(g, "cursor-trail", o.cursorTrail);
+        kf.set_integer(g, "screensaver-min", o.screensaverMin);
         const std::string dir = Glib::path_get_dirname(path);
         if (g_mkdir_with_parents(dir.c_str(), 0700) != 0) {
             if (error) *error = "cannot create " + dir;
@@ -275,6 +285,11 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     animArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onAnimDraw));
     overlay_.add_overlay(animArea_);
     overlay_.set_overlay_pass_through(animArea_, true);
+    funArea_.set_hexpand(true);
+    funArea_.set_vexpand(true);
+    funArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onFunDraw));
+    overlay_.add_overlay(funArea_);
+    overlay_.set_overlay_pass_through(funArea_, true);
     overlay_.set_hexpand(true);
     overlay_.set_vexpand(true);
     vbox_.pack_start(menubar_, false, false);
@@ -306,7 +321,10 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
         updateVisibility();
         if (!warmedUp_) {
             warmedUp_ = true;
-            if (animationWanted()) startAnimation(Anim::WarmUp);
+            if (animationWanted()) {
+                startAnimation(Anim::WarmUp);
+                RetroAudio::instance().playCrtThunk();
+            }
         }
         return false;
     });
@@ -327,7 +345,9 @@ TerminalWindow::~TerminalWindow() {
     auto& ow = openWindows();
     ow.erase(std::remove(ow.begin(), ow.end(), this), ow.end());
     animTimer_.disconnect();
+    funTimer_.disconnect();
     settings_.reset();
+    gallery_.reset();
     if (view_) {
         overlay_.remove();
         view_.reset();  // hangs up the shell
@@ -366,6 +386,7 @@ TerminalView* TerminalWindow::start() {
     v->signalFullscreenRequested.connect(sigc::mem_fun(*this, &TerminalWindow::toggleFullscreen));
     v->signalMenubarRequested.connect([this](bool shown) { setMenubarShown(shown); });
     v->signalStateChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
+    v->signalFunChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncFunOverlay));
     v->isMenubarShown = [this] { return menubarShown(); };
     v->isFullscreen = [this] { return fullscreen_; };
     startSettingsMonitor();
@@ -376,6 +397,7 @@ TerminalView* TerminalWindow::start() {
     });
     overlay_.add(*v);
     v->show();
+    funArea_.show();
     if (!v->start()) {
         std::fprintf(stderr, "lunduke-terminal: could not start the shell\n");
         overlay_.remove();
@@ -611,6 +633,10 @@ void TerminalWindow::buildMenubar() {
     item(viewMenu, "Normal Size", GDK_KEY_0, Gdk::CONTROL_MASK)->signal_activate().connect([this] {
         if (view_) view_->resetFontZoom();
     });
+    separator(viewMenu);
+    miDegauss_ = item(viewMenu, "Degauss", GDK_KEY_D, kCtrlShift);
+    miDegauss_->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::degauss));
+    item(viewMenu, "Profile Gallery...")->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showProfileGallery));
     separator(viewMenu);
     miEffects_ = check(viewMenu, "CRT Effects", GDK_KEY_E, kCtrlShift);
     miEffects_->signal_toggled().connect([this] {
@@ -878,6 +904,7 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
         case GDK_KEY_f: showSearch(); return true;
         case GDK_KEY_s: showSettings(); return true;
         case GDK_KEY_m: setMenubarShown(!menubarShown()); return true;
+        case GDK_KEY_d: degauss(); return true;
         case GDK_KEY_a:
             if (view_) view_->selectAll();
             return true;
@@ -892,6 +919,65 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
 }
 
 // ---- settings ----
+
+void TerminalWindow::showProfileGallery() {
+    const std::string id = view_ ? view_->profile().id : opts_.profile;
+    if (!gallery_) gallery_ = std::make_unique<ProfileGallery>(*this, id);
+    else gallery_->setCurrent(id);
+    gallery_->onPick = [this](const std::string& pick) {
+        if (view_) view_->setProfile(pick);
+        opts_.profile = pick;
+        if (settings_) settings_->load(view_ ? view_->options() : opts_);
+        syncMenus();
+    };
+    gallery_->show();
+    gallery_->present();
+}
+
+void TerminalWindow::degauss() {
+    if (view_) view_->startDegauss();
+    syncFunOverlay();
+}
+
+void TerminalWindow::syncFunOverlay() {
+    if (!view_) return;
+    funArea_.queue_draw();
+    if (view_->funAnimating()) {
+        if (!funTimer_.connected())
+            funTimer_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalWindow::onFunTick), 16);
+    } else {
+        funTimer_.disconnect();
+    }
+}
+
+bool TerminalWindow::onFunTick() {
+    if (!view_) return false;
+    view_->fun().tick(view_->funNowMs());
+    funArea_.queue_draw();
+    if (!view_->funAnimating()) {
+        funTimer_.disconnect();
+        return false;
+    }
+    return true;
+}
+
+bool TerminalWindow::onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
+    if (!view_) return false;
+    if (!view_->funAnimating() && view_->fun().trails().empty()) return false;
+    int gx = 0, gy = 0, gw = 0, gh = 0;
+    view_->glassRect(gx, gy, gw, gh);
+    int dx = 0, dy = 0;
+    if (view_->drawWidget().translate_coordinates(funArea_, 0, 0, dx, dy)) {
+        gx += dx;
+        gy += dy;
+    }
+    int ox = 0, oy = 0, cw = 8, ch = 16;
+    view_->cellPixelOrigin(ox, oy, cw, ch);
+    ox += dx;
+    oy += dy;
+    view_->fun().draw(cr->cobj(), view_->funNowMs(), gx, gy, gw, gh, view_->phosphorColor(), cw, ch, ox, oy);
+    return true;
+}
 
 void TerminalWindow::showSettings() {
     TerminalView* v = currentView();
@@ -928,6 +1014,7 @@ void TerminalWindow::applySettings(const ViewOptions& o) {
         if (cur.scrollbar != o.scrollbar) v.setScrollbar(o.scrollbar);
         if (cur.confirmPaste != o.confirmPaste) v.setConfirmPaste(o.confirmPaste);
         v.setCrtAnimation(o.crtAnimation);
+        v.applyFunOptions(o);
     }
     const auto command = opts_.command;
     opts_.profile = o.profile;
@@ -940,13 +1027,21 @@ void TerminalWindow::applySettings(const ViewOptions& o) {
     opts_.scrollbar = o.scrollbar;
     opts_.confirmPaste = o.confirmPaste;
     opts_.crtAnimation = o.crtAnimation;
+    opts_.retroAudio = o.retroAudio;
+    opts_.retroVolume = o.retroVolume;
+    opts_.keyClick = o.keyClick;
+    opts_.bellSound = o.bellSound;
+    opts_.crtSounds = o.crtSounds;
+    opts_.channelStatic = o.channelStatic;
+    opts_.cursorTrail = o.cursorTrail;
+    opts_.screensaverMin = o.screensaverMin;
     opts_.command = command;
     syncMenus();
 }
 
 SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     : Gtk::Dialog("Lunduke Terminal settings", win, false), win_(win) {
-    set_default_size(600, 660);
+    set_default_size(640, 760);
     add_button("_Close", Gtk::RESPONSE_CLOSE);
     signal_response().connect([this](int) { hide(); });
     // PR #6 review N2: a lower scrollback limit is applied when the dialog closes (Close, Esc,
@@ -993,16 +1088,43 @@ SettingsDialog::SettingsDialog(TerminalWindow& win, const ViewOptions& current)
     intensity.set_tooltip_text("Scales every CRT effect at once: glow, scanlines, curvature, burn-in, flicker, noise and "
                                "colour fringes. 100 % is the profile as designed");
 
+    retroVolume.set_range(0, 100);
+    retroVolume.set_increments(5, 10);
+    retroVolume.set_digits(0);
+    retroVolume.set_value_pos(Gtk::POS_RIGHT);
+    retroVolume.set_tooltip_text("Retro audio volume. Audio stays off until Retro audio is switched on.");
+    keyClick.append("off", "Off");
+    keyClick.append("thock", "Soft thock");
+    keyClick.append("model-m", "Model M");
+    bellSound.append("off", "Off");
+    bellSound.append("urgent", "Urgent");
+    bellSound.append("vt100", "VT100 warm tone");
+    bellSound.append("apple-ii", "Apple II chirp");
+    bellSound.append("synth", "Warm synth ping");
+    screensaver.append("0", "Off");
+    screensaver.append("5", "5 minutes");
+    screensaver.append("10", "10 minutes");
+    screensaver.append("15", "15 minutes");
+
     buildUi();
 
     load(current);
-    for (Gtk::ComboBoxText* c : {&profile, &font, &quality, &frame, &scrollbar})
+    for (Gtk::ComboBoxText* c : {&profile, &font, &quality, &frame, &scrollbar, &keyClick, &bellSound, &screensaver})
         c->signal_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     fontPx.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     scrollback.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     confirmPaste.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     intensity.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
     crtAnimation.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    retroAudio.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    retroVolume.signal_value_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    keyClick.signal_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    bellSound.signal_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    crtSounds.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    channelStatic.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    cursorTrail.signal_toggled().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    screensaver.signal_changed().connect(sigc::mem_fun(*this, &SettingsDialog::changed));
+    galleryBtn.signal_clicked().connect([this] { win_.showProfileGallery(); });
     save.signal_clicked().connect([this] {
         autoSaveTimer_.disconnect();
         userEdited_ = false;
@@ -1034,6 +1156,14 @@ void SettingsDialog::load(const ViewOptions& o) {
     confirmPaste.set_active(o.confirmPaste);
     intensity.set_value(std::clamp(o.effectsIntensity, 0, 100));
     crtAnimation.set_active(o.crtAnimation);
+    retroAudio.set_active(o.retroAudio);
+    retroVolume.set_value(std::clamp(o.retroVolume, 0, 100));
+    keyClick.set_active_id(o.keyClick.empty() ? "off" : o.keyClick);
+    bellSound.set_active_id(o.bellSound.empty() ? "off" : o.bellSound);
+    crtSounds.set_active(o.crtSounds);
+    channelStatic.set_active(o.channelStatic);
+    cursorTrail.set_active(o.cursorTrail);
+    screensaver.set_active_id(std::to_string(o.screensaverMin));
     status.set_text("");
     updateFrameSensitivity();
     syncChoices();
@@ -1053,6 +1183,14 @@ ViewOptions SettingsDialog::options() const {
     o.confirmPaste = confirmPaste.get_active();
     o.effectsIntensity = static_cast<int>(intensity.get_value() + 0.5);
     o.crtAnimation = crtAnimation.get_active();
+    o.retroAudio = retroAudio.get_active();
+    o.retroVolume = static_cast<int>(retroVolume.get_value() + 0.5);
+    o.keyClick = keyClick.get_active_id().empty() ? "off" : std::string(keyClick.get_active_id());
+    o.bellSound = bellSound.get_active_id().empty() ? "off" : std::string(bellSound.get_active_id());
+    o.crtSounds = crtSounds.get_active();
+    o.channelStatic = channelStatic.get_active();
+    o.cursorTrail = cursorTrail.get_active();
+    o.screensaverMin = std::stoi(screensaver.get_active_id().empty() ? std::string("0") : std::string(screensaver.get_active_id()));
     return o;
 }
 
@@ -1333,7 +1471,8 @@ void SettingsDialog::buildUi() {
     // The combo boxes and check buttons stay the model (the tests use them); they are hidden
     // and mirrored by segmented buttons and switches.
     for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&quality, &frame, &scrollbar, &confirmPaste,
-                                                              &crtAnimation, &save}) {
+                                                              &crtAnimation, &retroAudio, &crtSounds, &channelStatic,
+                                                              &cursorTrail, &save}) {
         w->set_no_show_all(true);
         w->hide();
     }
@@ -1380,6 +1519,9 @@ void SettingsDialog::buildUi() {
         int row = 0;
         profile.set_hexpand(true);
         addSettingRow(*grid, row, "Monitor look", "The colours and screen style of the terminal.", profile);
+        galleryBtn.set_halign(Gtk::ALIGN_START);
+        addClass(galleryBtn, "lt-action");
+        addSettingRow(*grid, row, "Profile gallery", "Preview every look and apply one with a click.", galleryBtn);
         intensity.set_hexpand(true);
         intensity.set_size_request(260, -1);
         addSettingRow(*grid, row, "Effects strength", "How strong the CRT effects are. 100 % is the look as designed.",
@@ -1397,6 +1539,24 @@ void SettingsDialog::buildUi() {
                       *segmented(frame, {{"-1", "Look's default"}, {"1", "On"}, {"0", "Off"}}), nullptr);
         addSettingRow(*grid, row, "Power-on animation", "A warm-up glow when a window opens and a power-off when it closes.",
                       *switchFor(crtAnimation));
+        page->pack_start(*card, Gtk::PACK_SHRINK);
+    }
+    // Fun Factor: optional, tasteful, and off unless chosen. Audio never starts by itself.
+    {
+        Gtk::Grid* grid = nullptr;
+        auto* card = group("Fun effects", grid);
+        int row = 0;
+        addSettingRow(*grid, row, "Retro audio", "Warm synthesized clicks, bells and CRT sounds. Off by default.",
+                      *switchFor(retroAudio));
+        retroVolume.set_hexpand(true);
+        retroVolume.set_size_request(220, -1);
+        addSettingRow(*grid, row, "Audio volume", "How loud the retro sounds are.", retroVolume);
+        addSettingRow(*grid, row, "Key clicks", "A quiet thock or Model M click as you type.", keyClick);
+        addSettingRow(*grid, row, "Bell sound", "A warm bell. Urgent is a double mid tone, never a shriek.", bellSound);
+        addSettingRow(*grid, row, "CRT sounds", "A deep thunk on warm-up and a 60 Hz degauss hum.", *switchFor(crtSounds));
+        addSettingRow(*grid, row, "Channel static", "A brief static burst when the look changes.", *switchFor(channelStatic));
+        addSettingRow(*grid, row, "Cursor trail", "A short phosphor afterglow as the cursor moves.", *switchFor(cursorTrail));
+        addSettingRow(*grid, row, "Idle screensaver", "Dims the tube after idle time. Any key or click wakes it.", screensaver);
         page->pack_start(*card, Gtk::PACK_SHRINK);
     }
     // Text
@@ -1468,7 +1628,8 @@ void SettingsDialog::buildUi() {
     page->pack_start(status, Gtk::PACK_SHRINK);
     // Hidden model widgets must be parented so they are destroyed with the dialog.
     for (Gtk::Widget* w : std::initializer_list<Gtk::Widget*>{&quality, &frame, &scrollbar, &confirmPaste,
-                                                              &crtAnimation, &save})
+                                                              &crtAnimation, &retroAudio, &crtSounds, &channelStatic,
+                                                              &cursorTrail, &save})
         page->pack_start(*w, Gtk::PACK_SHRINK);
 
     auto* scroll = Gtk::manage(new Gtk::ScrolledWindow);
@@ -1657,6 +1818,14 @@ void TerminalWindow::reloadFromDisk() {
     if (s.hasScrollbar) fresh.scrollbar = s.scrollbar;
     if (s.hasConfirmPaste) fresh.confirmPaste = s.confirmPaste;
     if (s.hasCrtAnimation) fresh.crtAnimation = s.crtAnimation;
+    if (s.hasRetroAudio) fresh.retroAudio = s.retroAudio;
+    if (s.hasRetroVolume) fresh.retroVolume = s.retroVolume;
+    if (s.hasKeyClick) fresh.keyClick = s.keyClick;
+    if (s.hasBellSound) fresh.bellSound = s.bellSound;
+    if (s.hasCrtSounds) fresh.crtSounds = s.crtSounds;
+    if (s.hasChannelStatic) fresh.channelStatic = s.channelStatic;
+    if (s.hasCursorTrail) fresh.cursorTrail = s.cursorTrail;
+    if (s.hasScreensaver) fresh.screensaverMin = s.screensaverMin;
 
     if (settings_ && settings_->autoSaveTimer_.connected()) settings_->flushAutoSave();
 

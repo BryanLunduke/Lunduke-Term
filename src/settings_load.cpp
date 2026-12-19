@@ -314,6 +314,80 @@ SettingsValues parseSettingsIni(const std::string& text) {
         } else warn("menubar", err);
         err = nullptr;
     }
+    if (g_key_file_has_key(kf, kGroup, "retro-audio", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "retro-audio", &err);
+        if (!err) {
+            o.hasRetroAudio = true;
+            o.retroAudio = v;
+        } else warn("retro-audio", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "retro-volume", nullptr)) {
+        const gint v = g_key_file_get_integer(kf, kGroup, "retro-volume", &err);
+        if (!err) {
+            if (v >= 0 && v <= 100) {
+                o.hasRetroVolume = true;
+                o.retroVolume = v;
+            } else o.warnings.push_back("retro-volume must be 0 to 100");
+        } else warn("retro-volume", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "key-click", nullptr)) {
+        if (char* v = g_key_file_get_string(kf, kGroup, "key-click", &err)) {
+            KeyClickStyle st;
+            if (parseKeyClickStyle(v, st)) {
+                o.hasKeyClick = true;
+                o.keyClick = keyClickStyleName(st);
+            } else o.warnings.push_back("key-click must be off, thock or model-m");
+            g_free(v);
+        } else warn("key-click", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "bell-sound", nullptr)) {
+        if (char* v = g_key_file_get_string(kf, kGroup, "bell-sound", &err)) {
+            BellSound st;
+            if (parseBellSound(v, st)) {
+                o.hasBellSound = true;
+                o.bellSound = bellSoundName(st);
+            } else o.warnings.push_back("bell-sound must be off, urgent, vt100, apple-ii or synth");
+            g_free(v);
+        } else warn("bell-sound", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "crt-sounds", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "crt-sounds", &err);
+        if (!err) {
+            o.hasCrtSounds = true;
+            o.crtSounds = v;
+        } else warn("crt-sounds", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "channel-static", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "channel-static", &err);
+        if (!err) {
+            o.hasChannelStatic = true;
+            o.channelStatic = v;
+        } else warn("channel-static", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "cursor-trail", nullptr)) {
+        const gboolean v = g_key_file_get_boolean(kf, kGroup, "cursor-trail", &err);
+        if (!err) {
+            o.hasCursorTrail = true;
+            o.cursorTrail = v;
+        } else warn("cursor-trail", err);
+        err = nullptr;
+    }
+    if (g_key_file_has_key(kf, kGroup, "screensaver-min", nullptr)) {
+        const gint v = g_key_file_get_integer(kf, kGroup, "screensaver-min", &err);
+        if (!err) {
+            if (v == 0 || v == 5 || v == 10 || v == 15) {
+                o.hasScreensaver = true;
+                o.screensaverMin = v;
+            } else o.warnings.push_back("screensaver-min must be 0, 5, 10 or 15");
+        } else warn("screensaver-min", err);
+        err = nullptr;
+    }
     // A key this build does not read is kept on disk (Save does not strip unknown
     // keys) but it is not applied, so say so instead of ignoring it.
     if (gchar** keys = g_key_file_get_keys(kf, kGroup, nullptr, nullptr)) {
@@ -322,7 +396,8 @@ SettingsValues parseSettingsIni(const std::string& text) {
             "cpu-budget", "pause-unfocused", "font", "font-px", "scrollback-lines", "login-shell", "cwd",
             "on-exit", "bell", "cursor-shape", "cursor-blink", "word-chars", "frame", "frame-size",
             "frame-color", "frame-shininess", "rgb-shift", "scrollbar", "confirm-paste", "effects-intensity",
-            "crt-animation", "menubar"};
+            "crt-animation", "menubar", "retro-audio", "retro-volume", "key-click", "bell-sound", "crt-sounds",
+            "channel-static", "cursor-trail", "screensaver-min"};
         for (gchar** k = keys; *k; ++k) {
             bool ok = false;
             for (const char* n : known)

@@ -73,7 +73,7 @@ int main() {
         for (int i = 1; i < 16; ++i) CHECK(greyOf(plain.effectsPalette[i]) >= (i == 8 ? 0.37f : 0.49f));
     }
     for (const auto& p : all) {
-        if (p.id == "plain") continue;
+        if (p.id == "plain" || p.id == "teletype") continue;
         CHECK(p.effects);
         CHECK(greyOf(p.palette[0]) < 0.05f);  // black stays black
         // Monochrome tubes show only brightness; colour (chroma 1) tubes keep the hue as well.
@@ -184,6 +184,19 @@ int main() {
     if (const Profile* m = findProfile("commodore-1702")) CHECK(m->termCols == 40 && m->termRows == 25 && m->fx.rgbShift > 0);
     if (const Profile* m = findProfile("apple-ii")) CHECK(m->termCols == 40 && m->termRows == 24);
     if (const Profile* m = findProfile("dec-vt220")) CHECK(m->termCols == 80 && m->termRows == 24);
+    CHECK(builtinProfiles().size() == 22);
+    CHECK(findProfile("vt100-white") && findProfile("vt100-white")->effects);
+    CHECK(findProfile("trs-80") && findProfile("trs-80")->effects);
+    CHECK(findProfile("teletype") && !findProfile("teletype")->effects && !findProfile("teletype")->crtAspect);
+    if (const Profile* v = findProfile("vt100-white")) {
+        CHECK(v->fx.chromaColor == 0.0f && v->fx.screenCurvature > 0.1f);
+        CHECK(std::min({v->fx.fontColor.r, v->fx.fontColor.g, v->fx.fontColor.b}) > 0.85f);
+    }
+    if (const Profile* t = findProfile("trs-80")) CHECK(t->fx.chromaColor == 0.0f && t->fx.fontColor.b >= t->fx.fontColor.r);
+    if (const Profile* t = findProfile("teletype")) {
+        CHECK(t->bg.r > 200 && t->fg.r < 80);
+        CHECK(t->fx.screenCurvature == 0.0f);
+    }
     // I10: intensity 100 is the profile as designed, 0 a flat still tube, 50 half of each effect.
     if (const Profile* a = findProfile("amber")) {
         CHECK(sameEffectParams(applyEffectsIntensity(a->fx, 100), a->fx));
