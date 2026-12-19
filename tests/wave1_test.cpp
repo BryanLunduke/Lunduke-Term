@@ -76,6 +76,30 @@ int main() {
         CHECK(s.linkAt(urlLine, 0).empty());
         const long osc = s.topLine() + 2;
         CHECK(s.linkAt(osc, 1) == "https://lunduke.com/w");
+        {
+            VtermSession wrap(6, 20);
+            wrap.feed("see https://example.com/wrapped-path now\r\n");
+            const long first = wrap.topLine();
+            CHECK(wrap.wrapped(first));
+            int a = -1, b = -1;
+            const std::string u0 = wrap.linkAt(first, 6, &a, &b);
+            const std::string u1 = wrap.linkAt(first + 1, 2, &a, &b);
+            CHECK(u0 == "https://example.com/wrapped-path");
+            CHECK(u1 == "https://example.com/wrapped-path");
+            CHECK(wrap.linkAt(first + 1, 0) == "https://example.com/wrapped-path");
+        }
+        {
+            SearchOptions re;
+            re.regex = true;
+            re.caseSensitive = false;
+            VtermSession mix(4, 40);
+            mix.feed("Hello WORLD abc\r\n");
+            CHECK(findAll(mix, "[A-Z]", re).size() >= 5);
+            SearchIndex idx;
+            idx.update(mix, true);  // regex cache stays case-sensitive
+            CHECK(idx.find(mix, "[A-Z]", re).size() >= 5);
+            CHECK(idx.find(mix, "[A-Z]+", re).size() >= 2);
+        }
         for (int i = 0; i < 20; ++i) s.feed("hist " + std::to_string(i) + "\r\n");
         const std::string plain = s.exportScrollback(false);
         const std::string html = s.exportScrollback(true);

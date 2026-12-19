@@ -100,7 +100,7 @@ TerminalView::TerminalView(const ViewOptions& opts)
     session_->onTitle = [this] { signalTitle.emit(session_->title()); };
     session_->onBell = [this] { onBell(); };
     session_->onSyncHold = [this](bool held) { onSyncHold(held); };
-    session_->onOsc52 = [this](const std::string& text) {
+    session_->onOsc52 = [](const std::string& text) {
         if (!g_utf8_validate(text.data(), static_cast<gssize>(text.size()), nullptr)) return;
         Gtk::Clipboard::get(GDK_SELECTION_CLIPBOARD)->set_text(text);
     };
@@ -204,8 +204,8 @@ void TerminalView::wireDrawWidget(Gtk::Widget& w) {
 
 bool TerminalView::wantsGlArea() const {
     if (!effectsOn_ || glFailed_ || opts_.renderer == "cpu") return false;
-    // plain and modern stay on the DrawingArea so software GL is not loaded.
-    if (profile_.id == "plain" || profile_.id == "modern") return false;
+    // plain, modern and teletype stay on the DrawingArea so software GL is not loaded.
+    if (profile_.id == "plain" || profile_.id == "modern" || profile_.id == "teletype") return false;
     return true;
 }
 
@@ -220,6 +220,12 @@ void TerminalView::ensureGlArea() {
     gl_->signal_realize().connect(sigc::mem_fun(*this, &TerminalView::onGlRealize));
     gl_->signal_unrealize().connect(sigc::mem_fun(*this, &TerminalView::onGlUnrealize), false);
     gl_->signal_render().connect(sigc::mem_fun(*this, &TerminalView::onGlRender), false);
+    // auto_render is off, so a GtkGLArea resize must request the next frame itself.
+    gl_->signal_resize().connect([this](int, int) {
+        if (!gl_) return;
+        gl_->queue_render();
+        gl_->queue_draw();
+    });
     gl_->signal_draw().connect(sigc::mem_fun(*this, &TerminalView::onPaintBegin), false);
     const std::vector<Gtk::TargetEntry> targets{Gtk::TargetEntry("text/uri-list"), Gtk::TargetEntry("UTF8_STRING"),
                                                 Gtk::TargetEntry("text/plain;charset=utf-8"), Gtk::TargetEntry("text/plain"),
@@ -242,10 +248,16 @@ void TerminalView::ensureGlArea() {
 
 void TerminalView::releaseGlArea() {
     if (!gl_) return;
-    if (glPipe_ && gl_->get_realized()) {
+    // unique_ptr::reset clears gl_ before the widget destructor runs, so onGlUnrealize
+    // would see a null area and skip GPU teardown. Release while the context is current.
+    if (gl_->get_realized()) {
         gl_->make_current();
-        if (!gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
+        if (!gl_->has_error() && gdk_gl_context_get_current()) {
+            if (gpu_) gpu_->release();
+            if (glPipe_) glPipe_->release();
+        }
     }
+    gpu_.reset();
     glPipe_.reset();
     gl_->hide();
     remove(*gl_);
@@ -723,6 +735,18 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
     }
     if (gpu_ && painter_) gpu_->setPainter(painter_.get());
     const double t = nowMs();
+    // GtkGLArea binds its framebuffer and sets the viewport to the live allocation
+    // before this handler. Using that viewport fills a grow even if w_/h_ still
+    // hold the pre-resize size (container allocate can queue a render first).
+    GLint vp[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    int viewW = vp[2] > 0 ? vp[2] : w_;
+    int viewH = vp[3] > 0 ? vp[3] : h_;
+    if (gl_) {
+        const int s = std::max(1, scale_);
+        viewW = std::max(viewW, gl_->get_allocated_width() * s);
+        viewH = std::max(viewH, gl_->get_allocated_height() * s);
+    }
     if (glPipe_->width() != w_ || glPipe_->height() != h_) {
         glPipe_->resize(w_, h_);
         if (gpu_) gpu_->resize(w_, h_);
@@ -755,7 +779,7 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
         srcDirtyY0_ = srcDirtyY1_ = 0;
     }
     const auto r0 = std::chrono::steady_clock::now();
-    glPipe_->render(static_cast<float>(t), static_cast<unsigned>(fbo), true);
+    glPipe_->renderToViewport(static_cast<float>(t), static_cast<unsigned>(fbo), true, viewW, viewH);
     if (opts_.stats) glFinish();
     if (!content) {
         ++stats_.ticks;
@@ -808,11 +832,12 @@ bool TerminalView::onDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
     cairo_save(c);
     if (scale_ > 1) cairo_scale(c, 1.0 / scale_, 1.0 / scale_);
     cairo_surface_t* blit = mode_ == Mode::Cpu && cpu_ ? out_ : src_;
-    if (resizePending_ && blit && lw_ > 0 && lh_ > 0) {
-        const int sw = cairo_image_surface_get_width(blit), sh = cairo_image_surface_get_height(blit);
-        if (sw > 0 && sh > 0 && (sw != lw_ * scale_ || sh != lh_ * scale_)) {
-            cairo_scale(c, double(lw_ * scale_) / sw, double(lh_ * scale_) / sh);
-        }
+    // Mid-resize: keep glyphs at 1:1 (stretching blurs them) and fill any newly exposed
+    // margin with the profile background until the debounce reallocates.
+    if (resizePending_ && session_) {
+        const Color8 bg = session_->backgroundColor();
+        cairo_set_source_rgb(c, bg.r / 255.0, bg.g / 255.0, bg.b / 255.0);
+        cairo_paint(c);
     }
     cairo_set_source_surface(c, blit, 0, 0);
     cairo_pattern_set_filter(cairo_get_source(c), CAIRO_FILTER_NEAREST);
@@ -897,23 +922,33 @@ void TerminalView::relayout(int lw, int lh) {
     // Everything below works in device pixels: the logical allocation times the GTK scale.
     const int w = lw * scale_, h = lh * scale_;
     if (w == w_ && h == h_ && !rescale) return;
-    // Live drag-resize: keep the current surfaces and stretch them until the size settles.
+    // Live drag-resize: keep the current surfaces until the size settles. A maximize or
+    // other large jump snaps immediately so GL does not leave a stale corner frame.
     if (!rescale && w_ > 0 && h_ > 0) {
         pendingLw_ = lw;
         pendingLh_ = lh;
-        if (!resizePending_) {
-            resizePending_ = true;
-            resizeTimer_.disconnect();
-            resizeTimer_ = Glib::signal_timeout().connect(
-                [this] {
-                    applyPendingResize();
-                    return false;
-                },
-                32);
+        const int dw = std::abs(w - w_), dh = std::abs(h - h_);
+        const bool jump = dw >= 64 || dh >= 64 || w * 2 >= w_ * 3 || h * 2 >= h_ * 3 ||
+                          w_ * 2 >= w * 3 || h_ * 2 >= h * 3;
+        if (!jump) {
+            if (!resizePending_) {
+                resizePending_ = true;
+                resizeTimer_.disconnect();
+                resizeTimer_ = Glib::signal_timeout().connect(
+                    [this] {
+                        applyPendingResize();
+                        return false;
+                    },
+                    32);
+            }
+            if (mode_ == Mode::Gl && gl_) {
+                gl_->queue_render();
+                gl_->queue_draw();
+            } else area_.queue_draw();
+            return;
         }
-        if (mode_ == Mode::Gl && gl_) gl_->queue_render();
-        else area_.queue_draw();
-        return;
+        resizePending_ = false;
+        resizeTimer_.disconnect();
     }
     w_ = w;
     h_ = h;
@@ -922,8 +957,12 @@ void TerminalView::relayout(int lw, int lh) {
     layoutGrid();
     fullRepaint_ = contentDirty_ = effectsSourceStale_ = gpuDirty_ = true;
     updateContent();
-    if (mode_ == Mode::Gl && gl_) gl_->queue_render();
-    else if (rescale) area_.queue_draw();
+    if (mode_ == Mode::Gl && gl_) {
+        gl_->queue_render();
+        gl_->queue_draw();
+    } else {
+        area_.queue_draw();
+    }
 }
 
 void TerminalView::applyPendingResize() {
@@ -939,8 +978,10 @@ void TerminalView::applyPendingResize() {
     layoutGrid();
     fullRepaint_ = contentDirty_ = effectsSourceStale_ = gpuDirty_ = true;
     updateContent();
-    if (mode_ == Mode::Gl && gl_) gl_->queue_render();
-    else area_.queue_draw();
+    if (mode_ == Mode::Gl && gl_) {
+        gl_->queue_render();
+        gl_->queue_draw();
+    } else area_.queue_draw();
 }
 
 void TerminalView::applyScale() {
@@ -1476,6 +1517,7 @@ bool TerminalView::readSlice(bool* more) {
                 250);
         requestFrame(echo);
         noteBlinkActivity();  // output restarts the blink timeout; DECSCUSR / ?12 may change it
+        noteUserActivity();   // streaming PTY output keeps the idle screensaver awake
         // Output overwrote the selected text (clear, an editor redraw): drop the selection. A
         // selection that merely scrolled keeps its text and stays (it is anchored to lines).
         if (sel_.active() && !selecting_ && sel_.end().line >= session_->topLine() && selectionOverwritten())
@@ -2253,8 +2295,14 @@ void TerminalView::noteSearchTime(gint64 t0) {
     searchMaxMainMs_ = std::max(searchMaxMainMs_, (g_get_monotonic_time() - t0) / 1000.0);
 }
 
+bool TerminalView::searchCacheSensitive() const {
+    // Regex needs the original case so classes such as [A-Z] still match; the engine
+    // applies G_REGEX_CASELESS when Match case is off.
+    return searchOpt_.regex || searchCase_;
+}
+
 bool TerminalView::searchIndexStep(long long deadlineUs) {
-    const bool done = searchIndex_.update(*session_, searchCase_, deadlineUs);
+    const bool done = searchIndex_.update(*session_, searchCacheSensitive(), deadlineUs);
     // Reading history decompresses pages. Put them back after each slice so a
     // 100k-line search does not hold the whole decompressed scrollback in RAM.
     session_->compressScrollback(false);
@@ -2296,7 +2344,7 @@ void TerminalView::prepareSearch(const SearchOptions& opt) {
         searchOpt_ = opt;
         searchCase_ = opt.caseSensitive;
     }
-    if (!searchIndex_.complete(*session_, searchCase_)) startSearchWork();
+    if (!searchIndex_.complete(*session_, searchCacheSensitive())) startSearchWork();
 }
 
 int TerminalView::setSearch(const std::string& query, bool caseSensitive) {

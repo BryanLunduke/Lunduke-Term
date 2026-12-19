@@ -989,6 +989,30 @@ int main(int argc, char** argv) {
     testPlainRenders("cpu");
     testSettingsFontPx();
     testRicherMenus();
+    {
+        ViewOptions o;
+        o.profile = "plain";
+        o.crtAnimation = false;
+        o.menubar = false;
+        o.command = {"/bin/sh", "-c", "exec sleep 8"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(200);
+        CHECK(v);
+        CHECK(!w.menubarShown());
+        CHECK(!w.menuBar().get_visible());
+        GdkEventKey e = keyEv(GDK_KEY_M, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+        CHECK(w.handleKey(&e));
+        CHECK(w.menubarShown());
+        CHECK(w.handleKey(&e));
+        CHECK(!w.menubarShown());
+        w.closeTerminal();
+        pump(80);
+        std::printf("hide-menubar: startup hidden, shortcut still toggles\n");
+    }
     testDrop();
     {
         // The bell does not flash or beep unless a setting asks for it.

@@ -523,6 +523,7 @@ private:
     sigc::connection searchWork_;
     double searchMaxMainMs_ = 0;
     bool searchIndexStep(long long deadlineUs);  // true: cache complete
+    bool searchCacheSensitive() const;           // regex keeps original case for [A-Z]
     void startSearchWork();
     bool onSearchWork();
     void finishSearch(bool keepCurrent);

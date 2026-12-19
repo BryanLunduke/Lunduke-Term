@@ -520,6 +520,29 @@ void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {
     drawTo(fbo, w_, h_, p);
 }
 
+void GlPipeline::renderToViewport(float timeMs, unsigned fbo, bool flipY, int viewW, int viewH) {
+    if (!ok_ || !texSrc_) return;
+    if (viewW <= 0) viewW = w_;
+    if (viewH <= 0) viewH = h_;
+    if (viewW == w_ && viewH == h_) {
+        render(timeMs, fbo, flipY);
+        return;
+    }
+    // Mid-resize: keep the settled pipeline size, then stretch the frame over the live
+    // GtkGLArea so a grow never leaves an unrendered band. Settle snaps back to 1:1.
+    if (!texOut_ || !fboOut_) {
+        texOut_ = makeTex(w_, h_, GL_RGBA8, true, false);
+        fboOut_ = makeFbo(texOut_);
+    }
+    render(timeMs, fboOut_, flipY);
+    GLint prev = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fboOut_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+    glBlitFramebuffer(0, 0, w_, h_, 0, 0, viewW, viewH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev));
+}
+
 void GlPipeline::renderToMemory(float timeMs, uint8_t* out) {
     if (!ok_ || !texSrc_) return;
     if (!texOut_) {  // freed with the other sized objects by resize()/setParams()/releaseSized()

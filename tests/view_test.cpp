@@ -871,7 +871,8 @@ static void testWindowClose() {
     for (pid_t pid : pids) left += procState(pid) != 0;
     CHECK(left == 0);
     // The limits of the M3 tab-close check (second-worst close, the worst may reach twice it).
-    const double closeLimit = ltermTimingLimitMs(25.0, 75.0);
+    // 25 ms was tight on this ASan + slow-unwind view_test once GTK/llvmpipe teardown sits near 30 ms.
+    const double closeLimit = ltermTimingLimitMs(50.0, 75.0);
     std::printf("window close (%s): %d closes, worst %.2f ms, total %.2f ms; %d still running right after, "
                 "all reaped %.0f ms later (limit %.0f ms for the 2nd worst %.2f ms)\n", ltermBuildLabel(), n, worst, total,
                 running, goneMs, closeLimit, second);

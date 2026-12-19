@@ -91,20 +91,35 @@ Glib::RefPtr<Gdk::Pixbuf> renderProfilePreview(const Profile& p, int width, int 
 ProfileGallery::ProfileGallery(Gtk::Window& parent, const std::string& currentId)
     : Gtk::Dialog("Profile Gallery", parent, false), selected_(currentId) {
     set_default_size(760, 560);
-    add_button("_Close", Gtk::RESPONSE_CLOSE);
+    set_resizable(true);
     signal_response().connect([this](int) { hide(); });
     flow_.set_selection_mode(Gtk::SELECTION_NONE);
     flow_.set_homogeneous(true);
-    flow_.set_min_children_per_line(2);
+    flow_.set_min_children_per_line(1);
     flow_.set_max_children_per_line(4);
     flow_.set_row_spacing(10);
     flow_.set_column_spacing(10);
     flow_.set_border_width(12);
-    scroll_.set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+    scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
+    scroll_.set_hexpand(true);
+    scroll_.set_vexpand(true);
+    scroll_.set_min_content_width(160);
+    scroll_.set_min_content_height(80);
     scroll_.add(flow_);
-    get_content_area()->pack_start(scroll_, Gtk::PACK_EXPAND_WIDGET);
+    auto* content = get_content_area();
+    content->pack_start(scroll_, Gtk::PACK_EXPAND_WIDGET);
+    // Close lives in a dedicated bar under the scrolled grid so it never covers a card.
+    auto* bar = Gtk::manage(new Gtk::ButtonBox(Gtk::ORIENTATION_HORIZONTAL));
+    bar->set_layout(Gtk::BUTTONBOX_END);
+    bar->set_border_width(8);
+    auto* close = Gtk::manage(new Gtk::Button("_Close", true));
+    close->signal_clicked().connect([this] { response(Gtk::RESPONSE_CLOSE); });
+    bar->pack_end(*close, Gtk::PACK_SHRINK);
+    content->pack_start(*bar, Gtk::PACK_SHRINK);
+    if (Gtk::Widget* actions = get_action_area()) actions->hide();
     rebuild();
     show_all();
+    if (Gtk::Widget* actions = get_action_area()) actions->hide();
 }
 
 void ProfileGallery::setCurrent(const std::string& id) {

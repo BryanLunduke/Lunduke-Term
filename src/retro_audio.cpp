@@ -225,7 +225,13 @@ struct AlsaApi {
     int (*drop)(snd_pcm_t*) = nullptr;
 };
 
+void unloadAlsa(AlsaApi& a) {
+    if (a.lib) dlclose(a.lib);
+    a = AlsaApi{};
+}
+
 bool loadAlsa(AlsaApi& a) {
+    unloadAlsa(a);
     a.lib = dlopen("libasound.so.2", RTLD_LAZY);
     if (!a.lib) return false;
     a.open = reinterpret_cast<decltype(a.open)>(dlsym(a.lib, "snd_pcm_open"));
@@ -235,7 +241,9 @@ bool loadAlsa(AlsaApi& a) {
     a.drain = reinterpret_cast<decltype(a.drain)>(dlsym(a.lib, "snd_pcm_drain"));
     a.close = reinterpret_cast<decltype(a.close)>(dlsym(a.lib, "snd_pcm_close"));
     a.drop = reinterpret_cast<decltype(a.drop)>(dlsym(a.lib, "snd_pcm_drop"));
-    return a.open && a.set_params && a.writei && a.close;
+    if (a.open && a.set_params && a.writei && a.close) return true;
+    unloadAlsa(a);
+    return false;
 }
 
 struct RetroAudio::Impl {
@@ -264,7 +272,11 @@ RetroAudio::~RetroAudio() {
 void RetroAudio::configure(const RetroAudioConfig& c) {
     cfg_ = c;
     cfg_.volume = std::clamp(cfg_.volume, 0, 100);
-    if (cfg_.enabled && !silentTest_) ensureBackend();
+    if (!cfg_.enabled) {
+        shutdownBackend();
+        return;
+    }
+    if (!silentTest_) ensureBackend();
 }
 
 void RetroAudio::setSilentForTest(bool silent) {
@@ -280,15 +292,21 @@ int RetroAudio::queuedForTest() const {
     return static_cast<int>(impl_->queue.size());
 }
 
+bool RetroAudio::backendLoadedForTest() const { return impl_ && impl_->alsa.lib; }
+
 void RetroAudio::ensureBackend() {
-    if (backendTried_ || silentTest_ || !impl_) return;
-    backendTried_ = true;
+    if (backendOk_ || silentTest_ || !impl_) return;
+    ++backendAttempts_;
     backendOk_ = false;
     if (!loadAlsa(impl_->alsa)) return;
     snd_pcm_t* pcm = nullptr;
-    if (impl_->alsa.open(&pcm, "default", kPcmPlayback, kPcmNonblock) < 0 || !pcm) return;
+    if (impl_->alsa.open(&pcm, "default", kPcmPlayback, kPcmNonblock) < 0 || !pcm) {
+        unloadAlsa(impl_->alsa);
+        return;
+    }
     if (impl_->alsa.set_params(pcm, kFmtS16, kAccessRw, 1, kRate, 1, 40000) < 0) {
         impl_->alsa.close(pcm);
+        unloadAlsa(impl_->alsa);
         return;
     }
     impl_->pcm = pcm;
@@ -324,17 +342,23 @@ void RetroAudio::ensureBackend() {
 
 void RetroAudio::shutdownBackend() {
     if (!impl_) return;
+    if (!impl_->worker.joinable() && !impl_->pcm && !impl_->alsa.lib && !backendOk_) {
+        backendTried_ = false;
+        return;
+    }
     impl_->run = false;
     impl_->cv.notify_all();
     if (impl_->worker.joinable()) impl_->worker.join();
     if (impl_->pcm && impl_->alsa.drop) impl_->alsa.drop(impl_->pcm);
     if (impl_->pcm && impl_->alsa.close) impl_->alsa.close(impl_->pcm);
     impl_->pcm = nullptr;
-    if (impl_->alsa.lib) {
-        dlclose(impl_->alsa.lib);
-        impl_->alsa = AlsaApi{};
+    unloadAlsa(impl_->alsa);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mu);
+        impl_->queue.clear();
     }
     backendOk_ = false;
+    backendTried_ = false;
 }
 
 void RetroAudio::enqueue(std::vector<int16_t> pcm) {

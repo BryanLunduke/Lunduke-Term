@@ -1428,14 +1428,27 @@ std::string VtermSession::linkAt(long line, int col, int* startCol, int* endCol)
         if (endCol) *endCol = b;
         return direct;
     }
+    // Soft-wrapped rows are one logical line, the same way SearchIndex joins them, so a URL
+    // that continues onto the next row is still a single hit.
+    long first = line;
+    while (first > firstLine() && wrapped(first - 1)) --first;
+    long last = line;
+    while (last + 1 < endLine() && wrapped(last)) ++last;
+
     std::string text;
+    std::vector<long> lineOf;
     std::vector<int> colOf;
-    for (int c = 0; c < cols_; ++c) {
-        if (cellWidth(line, c) == 0) continue;
-        std::string cell = cellText(line, c);
-        if (cell.empty()) cell = " ";
-        for (size_t i = 0; i < cell.size(); ++i) colOf.push_back(c);
-        text += cell;
+    for (long l = first; l <= last; ++l) {
+        for (int c = 0; c < cols_; ++c) {
+            if (cellWidth(l, c) == 0) continue;
+            std::string cell = cellText(l, c);
+            if (cell.empty()) cell = " ";
+            for (size_t i = 0; i < cell.size(); ++i) {
+                lineOf.push_back(l);
+                colOf.push_back(c);
+            }
+            text += cell;
+        }
     }
     const char* schemes[] = {"https://", "http://", "mailto:"};
     for (size_t i = 0; i < text.size(); ++i) {
@@ -1453,9 +1466,15 @@ std::string VtermSession::linkAt(long line, int col, int* startCol, int* endCol)
         while (j > i + slen && (text[j - 1] == '.' || text[j - 1] == ',' || text[j - 1] == ';' || text[j - 1] == ':'))
             --j;
         if (j <= i + slen) continue;
-        const int a = colOf[i];
-        const int b = colOf[j - 1];
-        if (col >= a && col <= b) {
+        bool hit = false;
+        int a = -1, b = -1;
+        for (size_t k = i; k < j; ++k) {
+            if (lineOf[k] != line) continue;
+            if (a < 0) a = colOf[k];
+            b = colOf[k];
+            if (colOf[k] == col) hit = true;
+        }
+        if (hit) {
             if (startCol) *startCol = a;
             if (endCol) *endCol = b;
             return text.substr(i, j - i);
