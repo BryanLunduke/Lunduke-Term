@@ -44,6 +44,10 @@ public:
     size_t cachedGlyphs() const { return cache_.size(); }
     size_t cachedGlyphBytes() const;  // A8 masks + ARGB32 colour glyphs (stride x height), M4 item 4
     void clearCache();
+    // Rasterised glyph for the GPU atlas (A8 mask or ARGB32 colour). Owned by the painter cache.
+    cairo_surface_t* cachedGlyph(const Cell& cell) { return glyph(cell); }
+    int blitOriginX() const { return blitOriginX_; }
+    int ascent() const { return ascent_; }
 
 private:
     struct GlyphKey {

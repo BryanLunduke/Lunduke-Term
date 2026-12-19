@@ -156,6 +156,8 @@ public:
     // Screen (+ scrollback when scrollOffset > 0: the view shows scrollOffset lines of history
     // above the screen and hides as many bottom rows).
     void fillGrid(Grid& g, int scrollOffset = 0) const;
+    // Rows read from the VT engine on the last fillGrid (tests: scrolled views reuse cached rows).
+    int lastFillRowsRead() const { return lastFillRowsRead_; }
     void setColors(Color8 fg, Color8 bg, const std::array<Color8, 16>& palette, float minFgGrey);
     // Profile cursor colour, used until OSC 12 (reset with OSC 112).
     void setCursorColor(Color8 c);
@@ -318,6 +320,9 @@ private:
     mutable Grid viewCache_;
     mutable int viewCacheOff_ = -1;
     mutable bool viewCacheAlt_ = false;
+    mutable long viewCacheTop_ = -1;  // global line of cache row 0
+    mutable int lastFillRowsRead_ = 0;
+    void readCacheRow(int r, int off) const;
 };
 
 }  // namespace lterm

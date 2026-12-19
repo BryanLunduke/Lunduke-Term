@@ -133,6 +133,7 @@ TerminalView::TerminalView(const ViewOptions& opts)
         if (Gtk::Widget* top = get_toplevel())
             if (top->get_window()) gtk_im_context_set_client_window(im_, top->get_window()->gobj());
         disconnectAfterPaint();
+        if (contentDirty_ || animationWanted()) ensureFrameClock();
         if (GdkFrameClock* fc = gtk_widget_get_frame_clock(GTK_WIDGET(gobj()))) {
             afterPaintClock_ = GDK_FRAME_CLOCK(g_object_ref(fc));
             beforePaintId_ = g_signal_connect(fc, "before-paint", G_CALLBACK(+[](GdkFrameClock*, gpointer self) {
@@ -311,9 +312,9 @@ TerminalView::~TerminalView() {
     io_.disconnect();
     ptyIdle_.disconnect();
     compressIdle_.disconnect();
-    tick_.disconnect();
+    stopFrameClock();
+    resizeTimer_.disconnect();
     freeHidden_.disconnect();
-    frameTimer_.disconnect();
     if (opts_.stats) {
         auto med = [](std::vector<double> v) {
             if (v.empty()) return 0.0;
@@ -333,8 +334,12 @@ TerminalView::~TerminalView() {
         // Normally released in onGlUnrealize; if the widget is still realized, release with its context.
         if (gl_ && gl_->get_realized()) {
             gl_->make_current();
-            if (!gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
+            if (!gl_->has_error() && gdk_gl_context_get_current()) {
+                if (gpu_) gpu_->release();
+                if (glPipe_) glPipe_->release();
+            }
         }
+        gpu_.reset();
         glPipe_.reset();  // the destructor itself never touches GL
     }
     if (src_) cairo_surface_destroy(src_);
@@ -517,6 +522,11 @@ void TerminalView::applyProfile() {
     // profile's grid. px stays logical; the box is in device pixels at this scale.
     const LaunchGrid launch = launchGrid(profile_, pick.family, px, effectsOn_, scale_);
     painter_.reset(new GridPainter(pick.family, px, scale_, launch.cellW, launch.cellH));
+    if (gpu_) {
+        gpu_->setPainter(painter_.get());
+        gpu_->invalidateAtlas();
+    }
+    gpuDirty_ = true;
     applyColors();
     cpu_.reset();
     glParamsStale_ = true;
@@ -664,7 +674,11 @@ void TerminalView::onGlRealize() {
 void TerminalView::onGlUnrealize() {
     if (!gl_) return;
     gl_->make_current();
-    if (glPipe_ && !gl_->has_error() && gdk_gl_context_get_current()) glPipe_->release();
+    if (!gl_->has_error() && gdk_gl_context_get_current()) {
+        if (gpu_) gpu_->release();
+        if (glPipe_) glPipe_->release();
+    }
+    gpu_.reset();
     glPipe_.reset();
 }
 
@@ -693,24 +707,46 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             return true;
         }
     }
+    if (!gpu_) {
+        gpu_.reset(new GpuGridRenderer);
+        if (!gpu_->init()) {
+            std::fprintf(stderr, "lunduke-terminal: GPU glyph atlas unavailable (%s); painting on the CPU\n",
+                         gpu_->error().c_str());
+            gpu_->release();
+            gpu_.reset();
+        }
+    }
+    if (gpu_ && painter_) gpu_->setPainter(painter_.get());
     const double t = nowMs();
     if (glPipe_->width() != w_ || glPipe_->height() != h_) {
         glPipe_->resize(w_, h_);
+        if (gpu_) gpu_->resize(w_, h_);
         effectsSourceStale_ = true;
+        gpuDirty_ = true;
     }
-    const bool content = effectsSourceStale_ || srcDirtyY1_ > srcDirtyY0_;
+    const bool content = effectsSourceStale_ || gpuDirty_ || srcDirtyY1_ > srcDirtyY0_;
     if (content) {
         const auto e0 = std::chrono::steady_clock::now();
-        cairo_surface_flush(src_);
-        const int y0 = effectsSourceStale_ ? 0 : srcDirtyY0_, y1 = effectsSourceStale_ ? h_ : srcDirtyY1_;
         const double u0 = frameCpu0_ >= 0 ? processCpuMs() : 0;
-        glPipe_->updateSource(cairo_image_surface_get_data(src_), cairo_image_surface_get_stride(src_),
-                              PixelOrder::BGRA, static_cast<float>(t), y0, y1);
+        if (gpu_ && gpu_->ok()) {
+            gpu_->resize(w_, h_);
+            const bool inverse = session_->reverseVideo() != bellFlash_;
+            const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
+            const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
+            gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor);
+            glPipe_->updateSourceFromTexture(gpu_->sceneTexture(), static_cast<float>(t));
+        } else if (src_) {
+            cairo_surface_flush(src_);
+            const int y0 = effectsSourceStale_ ? 0 : srcDirtyY0_, y1 = effectsSourceStale_ ? h_ : srcDirtyY1_;
+            glPipe_->updateSource(cairo_image_surface_get_data(src_), cairo_image_surface_get_stride(src_),
+                                  PixelOrder::BGRA, static_cast<float>(t), y0, y1);
+        }
         if (opts_.stats) glFinish();
         if (frameCpu0_ >= 0) uploadCpuMs_ += processCpuMs() - u0;
         recordStat(stats_.effectsSourceMs, 
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - e0).count());
         effectsSourceStale_ = false;
+        gpuDirty_ = false;
         srcDirtyY0_ = srcDirtyY1_ = 0;
     }
     const auto r0 = std::chrono::steady_clock::now();
@@ -765,7 +801,14 @@ bool TerminalView::onDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
     cairo_t* c = cr->cobj();
     cairo_save(c);
     if (scale_ > 1) cairo_scale(c, 1.0 / scale_, 1.0 / scale_);
-    cairo_set_source_surface(c, mode_ == Mode::Cpu && cpu_ ? out_ : src_, 0, 0);
+    cairo_surface_t* blit = mode_ == Mode::Cpu && cpu_ ? out_ : src_;
+    if (resizePending_ && blit && lw_ > 0 && lh_ > 0) {
+        const int sw = cairo_image_surface_get_width(blit), sh = cairo_image_surface_get_height(blit);
+        if (sw > 0 && sh > 0 && (sw != lw_ * scale_ || sh != lh_ * scale_)) {
+            cairo_scale(c, double(lw_ * scale_) / sw, double(lh_ * scale_) / sh);
+        }
+    }
+    cairo_set_source_surface(c, blit, 0, 0);
     cairo_pattern_set_filter(cairo_get_source(c), CAIRO_FILTER_NEAREST);
     cairo_paint(c);
     cairo_restore(c);
@@ -802,6 +845,7 @@ void TerminalView::allocateSurfaces() {
     out_ = nullptr;
     src_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w_, h_);
     cpuOutValid_ = false;
+    ++surfaceAllocs_;
     syncCpuOutput();
 }
 
@@ -847,15 +891,50 @@ void TerminalView::relayout(int lw, int lh) {
     // Everything below works in device pixels: the logical allocation times the GTK scale.
     const int w = lw * scale_, h = lh * scale_;
     if (w == w_ && h == h_ && !rescale) return;
+    // Live drag-resize: keep the current surfaces and stretch them until the size settles.
+    if (!rescale && w_ > 0 && h_ > 0) {
+        pendingLw_ = lw;
+        pendingLh_ = lh;
+        if (!resizePending_) {
+            resizePending_ = true;
+            resizeTimer_.disconnect();
+            resizeTimer_ = Glib::signal_timeout().connect(
+                [this] {
+                    applyPendingResize();
+                    return false;
+                },
+                32);
+        }
+        if (mode_ == Mode::Gl && gl_) gl_->queue_render();
+        else area_.queue_draw();
+        return;
+    }
     w_ = w;
     h_ = h;
     allocateSurfaces();
     if (cpu_) cpu_->resize(w_, h_);
     layoutGrid();
-    fullRepaint_ = contentDirty_ = effectsSourceStale_ = true;
+    fullRepaint_ = contentDirty_ = effectsSourceStale_ = gpuDirty_ = true;
     updateContent();
     if (mode_ == Mode::Gl && gl_) gl_->queue_render();
     else if (rescale) area_.queue_draw();
+}
+
+void TerminalView::applyPendingResize() {
+    resizePending_ = false;
+    resizeTimer_.disconnect();
+    if (pendingLw_ <= 0 || pendingLh_ <= 0) return;
+    const int w = pendingLw_ * scale_, h = pendingLh_ * scale_;
+    if (w == w_ && h == h_) return;
+    w_ = w;
+    h_ = h;
+    allocateSurfaces();
+    if (cpu_) cpu_->resize(w_, h_);
+    layoutGrid();
+    fullRepaint_ = contentDirty_ = effectsSourceStale_ = gpuDirty_ = true;
+    updateContent();
+    if (mode_ == Mode::Gl && gl_) gl_->queue_render();
+    else area_.queue_draw();
 }
 
 void TerminalView::applyScale() {
@@ -939,15 +1018,18 @@ bool TerminalView::updateContent() {
         }
     contentDirty_ = false;
     if (n == 0 && !full) return false;
-    cairo_t* c = cairo_create(src_);
-    if (full) {
-        cairo_set_source_rgb(c, clearColor.r / 255.0, clearColor.g / 255.0, clearColor.b / 255.0);
-        cairo_paint(c);
-    }
     const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
-    painter_->paintRows(c, next_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &rows, w_);
-    cairo_destroy(c);
+    if (mode_ != Mode::Gl) {
+        cairo_t* c = cairo_create(src_);
+        if (full) {
+            cairo_set_source_rgb(c, clearColor.r / 255.0, clearColor.g / 255.0, clearColor.b / 255.0);
+            cairo_paint(c);
+        }
+        painter_->paintRows(c, next_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &rows, w_);
+        cairo_destroy(c);
+    }
     std::swap(cur_, next_);
+    gpuDirty_ = true;
     fullRepaint_ = false;
     int y0 = 0, y1 = h_;
     if (!full) {
@@ -995,28 +1077,78 @@ void TerminalView::onSyncHold(bool held) {
         1000);
 }
 
-void TerminalView::requestFrame() {
+void TerminalView::ensureFrameClock() {
+    if (frameTickId_ != 0) return;
+    if (!get_realized()) return;
+    frameTickId_ = add_tick_callback(sigc::mem_fun(*this, &TerminalView::onFrameClock));
+}
+
+void TerminalView::stopFrameClock() {
+    if (frameTickId_ == 0) return;
+    remove_tick_callback(frameTickId_);
+    frameTickId_ = 0;
+}
+
+void TerminalView::requestFrame(bool interactive) {
+    if (interactive) interactiveEcho_ = true;
     if (syncHold_) return;  // one present when the synchronized update ends
-    if (frameTimer_.connected()) return;
     // Review item 7: a hidden tab (or minimised window) only parses; contentDirty_ stays set and
     // setWindowVisible(true) paints the changed rows once.
     if (!visible_) {
         if (contentDirty_) ++stats_.framesHidden;
         return;
     }
-    // Effects re-run bloom/burn-in/static passes for every content frame: cap those at 30 fps.
-    int fps = std::max(1, mode_ == Mode::Plain ? opts_.maxFps : std::min(opts_.maxFps, 30));
-    // PR #6 review N1: during a flood (a PTY slice was cut in the last 100 ms) an effects frame
-    // between slices halved throughput on llvmpipe (seq 1 3000000: 13.5 s vs 7.0 s on master);
-    // at most kFloodFps effects frames then (8.6-8.9 s). Plain is cheap and keeps its rate.
-    if (mode_ != Mode::Plain && nowMs() - lastSliceCutMs_ < 100.0) fps = std::min(fps, kFloodFps);
-    const double delay = std::max(0.0, lastFrameMs_ + 1000.0 / fps - nowMs());
-    frameTimer_ = Glib::signal_timeout().connect(
-        [this] {
+    if (interactive) {
+        // Keystroke echo: paint now instead of waiting for the 30 fps CRT cap or the next
+        // frame-clock tick. Ambient animation and bulk floods still follow the clock.
+        ++stats_.interactiveFrames;
+        interactiveEcho_ = false;
+        onFrameTimer();
+        if (animationWanted()) ensureFrameClock();
+        return;
+    }
+    ensureFrameClock();
+    // Not realized yet: paint as soon as the first allocation lands.
+    if (frameTickId_ == 0) onFrameTimer();
+}
+
+bool TerminalView::onFrameClock(const Glib::RefPtr<Gdk::FrameClock>&) {
+    if (syncHold_) return contentDirty_ || animationWanted();
+    if (!visible_) {
+        frameTickId_ = 0;
+        return false;
+    }
+    bool painted = false;
+    const bool needPresent = contentDirty_ || fullRepaint_ || interactiveEcho_ || effectsSourceStale_ || gpuDirty_;
+    if (needPresent) {
+        int fps = std::max(1, mode_ == Mode::Plain ? opts_.maxFps : std::min(opts_.maxFps, 30));
+        if (mode_ != Mode::Plain && nowMs() - lastSliceCutMs_ < 100.0) fps = std::min(fps, kFloodFps);
+        const bool echo = interactiveEcho_ || nowMs() < interactiveUntilMs_;
+        const double minGap = echo ? 0.0 : 1000.0 / fps;
+        if (echo || nowMs() - lastFrameMs_ >= minGap) {
+            if (echo) ++stats_.interactiveFrames;
+            interactiveEcho_ = false;
             onFrameTimer();
-            return false;
-        },
-        static_cast<unsigned>(delay));
+            painted = true;
+        }
+    }
+    if (animationWanted()) {
+        animTickOn_ = true;
+        if (nowMs() - lastAnimTickMs_ >= tickIntervalMs_) {
+            lastAnimTickMs_ = nowMs();
+            onTick();
+        }
+    } else {
+        animTickOn_ = false;
+    }
+    const bool waitingContent =
+        (contentDirty_ || fullRepaint_ || effectsSourceStale_ || gpuDirty_) && visible_;
+    if (!waitingContent && !animationWanted() && !interactiveEcho_) {
+        frameTickId_ = 0;
+        return false;  // idle: stop ticking so CPU stays at zero
+    }
+    (void)painted;
+    return true;
 }
 
 void TerminalView::onFrameTimer() {
@@ -1025,7 +1157,7 @@ void TerminalView::onFrameTimer() {
     if (mode_ == Mode::Plain) lastFrameMs_ = nowMs();
     const bool changed = updateContent();
     if (mode_ == Mode::Cpu && (changed || effectsSourceStale_)) area_.queue_draw();
-    if (mode_ == Mode::Gl && gl_ && (changed || effectsSourceStale_)) gl_->queue_render();
+    if (mode_ == Mode::Gl && gl_ && (changed || effectsSourceStale_ || gpuDirty_)) gl_->queue_render();
     if (changed) updateAnimation();  // burn-in needs ticks until the ghost has faded
 }
 
@@ -1044,12 +1176,12 @@ double TerminalView::baseTickIntervalMs() const {
 
 void TerminalView::updateAnimation() {
     const bool want = animationWanted();
-    if (want && !tick_.connected()) {
+    if (want && !animTickOn_) {
         gov_.restart(nowMs());
-        tick_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalView::onTick),
-                                               static_cast<unsigned>(tickIntervalMs_ + 0.5));
-    } else if (!want && tick_.connected()) {
-        tick_.disconnect();
+        animTickOn_ = true;
+        ensureFrameClock();
+    } else if (!want) {
+        animTickOn_ = false;
     }
 }
 
@@ -1078,7 +1210,7 @@ void TerminalView::updateQuality() {
     }
     glParamsStale_ = true;
     effectsSourceStale_ = true;
-    if (tick_.connected()) tick_.disconnect();  // restarted at the new rate by updateAnimation()
+    animTickOn_ = false;  // restarted at the new rate by updateAnimation()
 }
 
 bool TerminalView::governed() const {
@@ -1138,9 +1270,7 @@ bool TerminalView::governTick() {
     }
     if (a == EffectsGovernor::Action::Interval) {
         tickIntervalMs_ = next;
-        tick_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalView::onTick),
-                                               static_cast<unsigned>(tickIntervalMs_ + 0.5));
-        return true;  // the caller's timer source ends; the new one takes over
+        return false;  // the frame-clock callback keeps running at the new interval
     }
     return false;
 }
@@ -1302,6 +1432,7 @@ bool TerminalView::readSlice(bool* more) {
     }
     if (damaged) {
         contentDirty_ = true;
+        const bool echo = nowMs() < interactiveUntilMs_ && !*more;
         if (!searchQuery_.empty() && !searchRefresh_.connected())  // debounced: 250 ms after output
             searchRefresh_ = Glib::signal_timeout().connect(
                 [this] {
@@ -1309,7 +1440,7 @@ bool TerminalView::readSlice(bool* more) {
                     return false;
                 },
                 250);
-        requestFrame();
+        requestFrame(echo);
         noteBlinkActivity();  // output restarts the blink timeout; DECSCUSR / ?12 may change it
         // Output overwrote the selected text (clear, an editor redraw): drop the selection. A
         // selection that merely scrolled keeps its text and stays (it is anchored to lines).
@@ -1363,11 +1494,13 @@ void TerminalView::ensureWriteWatch() {
 void TerminalView::sendKeyInput() {
     snapToBottom();
     noteBlinkActivity();
+    interactiveUntilMs_ = nowMs() + 80.0;
+    interactiveEcho_ = true;
     if (blinkOff_) {  // typing shows the cursor immediately
         blinkOff_ = false;
         contentDirty_ = true;
-        requestFrame();
     }
+    requestFrame(true);
     ensureWriteWatch();
 }
 

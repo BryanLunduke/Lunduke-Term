@@ -1227,7 +1227,15 @@ VtermSession::CellRead VtermSession::readAt(long line, int col) const {
     GhosttyStyle st{};
     ghostty_grid_ref_style(&ref, &st);
     out.cell.conceal = (st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0;
-    for (int i = 0; i < out.n; ++i) appendUtf8(out.cell.text, out.cp[i]);
+    for (int i = 0; i < out.n; ++i) {
+        char buf[4];
+        const int nb = utf8Of(out.cp[i], buf);
+        if (nb == 1 && out.n == 1) {
+            out.cell.text.assign(buf, 1);  // fast ASCII / single-byte path
+        } else {
+            for (int b = 0; b < nb; ++b) out.cell.text.pushByte(buf[b]);
+        }
+    }
     auto bytes = [](GhosttyStyleColor col, uint8_t& a, uint8_t& b, uint8_t& c) {
         if (col.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
             a = col.value.palette;
@@ -1273,6 +1281,14 @@ VtermSession::CellRead VtermSession::readAt(long line, int col) const {
     return out;
 }
 
+void VtermSession::readCacheRow(int r, int off) const {
+    const long line = topLine_ - off + r;
+    for (int c = 0; c < cols_; ++c) {
+        CellRead rd = readAt(line, c);
+        viewCache_.at(r, c) = rd.ok ? std::move(rd.cell) : Cell{};
+    }
+}
+
 void VtermSession::fillGrid(Grid& grid, int scrollOffset) const {
     pullAppColors();
     const bool alt = altScreen();
@@ -1283,24 +1299,85 @@ void VtermSession::fillGrid(Grid& grid, int scrollOffset) const {
         if (scrollOffset > sb) scrollOffset = sb;
         off = scrollOffset;
     }
-    if (viewCache_.rows != rows_ || viewCache_.cols != cols_ || viewCacheOff_ != off || viewCacheAlt_ != alt) {
+    lastFillRowsRead_ = 0;
+    const long top = topLine_ - off;
+    const bool sizeChanged = viewCache_.rows != rows_ || viewCache_.cols != cols_ || viewCacheAlt_ != alt;
+    if (sizeChanged) {
         viewCache_.resize(rows_, cols_);
         viewFull_ = true;
         viewCacheOff_ = off;
         viewCacheAlt_ = alt;
+        viewCacheTop_ = top;
     }
-    // Live screen: only rows the render state marked. Scrolled-back history is not
-    // that viewport, so the visible rows are read in full (one lookup per row).
+    // Output while scrolled keeps the same history lines on screen (the view raises the offset).
+    if (!sizeChanged && !viewFull_ && viewCacheTop_ == top && viewCacheOff_ >= 0) {
+        viewCacheOff_ = off;
+    }
+    // Scroll by a few lines: shift the cached viewport and read only the rows that entered it.
+    if (!sizeChanged && !viewFull_ && viewCacheOff_ >= 0 && viewCacheTop_ >= 0 && off != viewCacheOff_) {
+        const int delta = static_cast<int>(top - viewCacheTop_);  // + = viewport moved down
+        if (delta != 0 && std::abs(delta) < rows_) {
+            if (delta > 0) {
+                for (int r = 0; r < rows_ - delta; ++r)
+                    for (int c = 0; c < cols_; ++c) viewCache_.at(r, c) = viewCache_.at(r + delta, c);
+                for (int r = rows_ - delta; r < rows_; ++r) {
+                    readCacheRow(r, off);
+                    ++lastFillRowsRead_;
+                }
+            } else {
+                const int up = -delta;
+                for (int r = rows_ - 1; r >= up; --r)
+                    for (int c = 0; c < cols_; ++c) viewCache_.at(r, c) = viewCache_.at(r - up, c);
+                for (int r = 0; r < up; ++r) {
+                    readCacheRow(r, off);
+                    ++lastFillRowsRead_;
+                }
+            }
+            viewCacheOff_ = off;
+            viewCacheTop_ = top;
+            // Live-screen dirty bits no longer match a shifted cache; the next live fill is full
+            // unless we stayed in history.
+            if (off == 0) viewFull_ = true;
+            else {
+                uint16_t cx = 0, cy = 0;
+                bool vis = true;
+                ghostty_terminal_get(g_->vt, GHOSTTY_TERMINAL_DATA_CURSOR_X, &cx);
+                ghostty_terminal_get(g_->vt, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &cy);
+                ghostty_terminal_get(g_->vt, GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, &vis);
+                const int viewRow = static_cast<int>(cy) + off;
+                viewCache_.cursorCol = std::min(static_cast<int>(cx), std::max(0, cols_ - 1));
+                if (!vis || viewRow < 0 || viewRow >= rows_) {
+                    viewCache_.cursorVisible = false;
+                    viewCache_.cursorRow = std::min(static_cast<int>(cy), std::max(0, rows_ - 1));
+                } else {
+                    viewCache_.cursorVisible = true;
+                    viewCache_.cursorRow = viewRow;
+                }
+                grid = viewCache_;
+                return;
+            }
+        } else if (delta != 0) {
+            viewFull_ = true;
+        }
+    }
+    if (viewCacheOff_ != off) {
+        viewFull_ = true;
+        viewCacheOff_ = off;
+        viewCacheTop_ = top;
+    }
+    // Live screen: only rows the render state marked. History that did not move keeps the cache.
+    const bool historyStill = !viewFull_ && off > 0 && viewCacheTop_ == top;
     const bool partial = !viewFull_ && off == 0 && static_cast<int>(viewDirty_.size()) == rows_;
-    for (int r = 0; r < rows_; ++r) {
-        if (partial && !viewDirty_[static_cast<size_t>(r)]) continue;
-        const long line = topLine_ - off + r;
-        for (int c = 0; c < cols_; ++c) {
-            CellRead rd = readAt(line, c);
-            viewCache_.at(r, c) = rd.ok ? std::move(rd.cell) : Cell{};
+    if (!historyStill) {
+        for (int r = 0; r < rows_; ++r) {
+            if (partial && !viewDirty_[static_cast<size_t>(r)]) continue;
+            readCacheRow(r, off);
+            ++lastFillRowsRead_;
         }
     }
     viewFull_ = false;
+    viewCacheTop_ = top;
+    viewCacheOff_ = off;
     if (static_cast<int>(viewDirty_.size()) == rows_) std::fill(viewDirty_.begin(), viewDirty_.end(), 0);
     uint16_t cx = 0, cy = 0;
     bool vis = true;

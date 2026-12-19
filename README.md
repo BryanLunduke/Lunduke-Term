@@ -63,6 +63,8 @@ as one string; the xfce4-terminal/gnome-terminal options `--tab`, `--window`, `-
 `--maximize`, `--fullscreen`, `-H`/`--hold`, `--command=`, `--zoom`, `--class`, `--role`,
 `--disable-server` and `--`; and dropping files (their quoted paths are typed) or text on the terminal.
 
+Wave 2: keystroke echo bypasses the CRT 30 fps cap; redraws follow the GTK frame clock and stop when idle; scrollback reads reuse shifted rows; live resize coalesces surface/FBO reallocations; GLSL programs load from `$XDG_CACHE_HOME/lunduke-term/shaders/`; the GL path paints cells from a GPU glyph atlas into the CRT pipeline. `plain` and `modern` still skip GL.
+
 | Part | Where |
 |---|---|
 | libghostty-vt + PTY session, scrollback, keyboard/mouse | `src/vterm_session.*`, `src/terminal_view.*` |
