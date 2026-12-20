@@ -624,6 +624,11 @@ std::vector<Profile> makeProfiles() {
         Profile p = amber;  // fonts-hermit / fonts-proggy (cool-retro-term's "modern" fonts)
         p.id = "modern";
         p.label = "Modern (mint)";
+        // Daily driver: Cairo, no CRT tick. Ctrl+Shift+E can still turn the amber tube on.
+        p.effects = false;
+        p.fg = Color8{0x7c, 0xff, 0xb4};
+        p.cursor = p.fg;
+        p.bg = Color8{0x0d, 0x11, 0x0f};
         p.fx.fontColor = hex(0x7cffb4);
         p.fx.chromaColor = 0.0f;
         p.fx.rasterization = 0;

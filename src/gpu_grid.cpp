@@ -399,7 +399,7 @@ void GpuGridRenderer::flush(const std::vector<Instance>& inst) {
     glBindVertexArray(0);
 }
 
-void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear) {
+void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink) {
     if (!ok_ || !painter_ || !texScene_) return;
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
@@ -442,7 +442,7 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
             const int x = originX + c * cellW;
             if (solid) pushSolid(solids, float(x), float(y), float(gw), float(cellH), cursorColor);
             const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
-            if (!(cell.conceal || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
                 if (AtlasEntry* ge = glyphEntry(cell)) {
                     Instance i{};
                     i.x = float(x + blitX);
@@ -461,7 +461,7 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
                     glyphs.push_back(i);
                 }
             }
-            if (cell.width != 0) drawDecorations(solids, cell, x, y, gw, cellH, tint);
+            if (cell.width != 0 && !(hideBlink && cell.blink)) drawDecorations(solids, cell, x, y, gw, cellH, tint);
             if (isCursor && !solid) {
                 if (g.cursorHollow) {
                     const int lw = std::max(1, painter_->scale());

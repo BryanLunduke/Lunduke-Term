@@ -500,7 +500,16 @@ void resolveCwd(Launch& L, const std::string& callerCwd) {
 struct AppRuntime {
     Glib::RefPtr<Gtk::Application> app;
     std::vector<std::unique_ptr<lterm::TerminalWindow>> windows;
+    bool launchedCommand = false;
+    bool sawCommandExit = false;
+    int commandExit = 0;
 };
+
+int waitStatusToExit(int status) {
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
 
 void attachWindow(AppRuntime& rt, Launch L) {
     auto win = std::unique_ptr<lterm::TerminalWindow>(new lterm::TerminalWindow(L.opts, L.title));
@@ -517,6 +526,15 @@ void attachWindow(AppRuntime& rt, Launch L) {
     rt.app->add_window(*win);
     win->show();
     win->start();
+    if (!L.opts.command.empty()) {
+        rt.launchedCommand = true;
+        if (lterm::TerminalView* v = win->view()) {
+            v->signalExitStatus.connect([&rt](int status) {
+                rt.sawCommandExit = true;
+                rt.commandExit = waitStatusToExit(status);
+            });
+        }
+    }
     const int quitAfter = L.quitAfter;
     lterm::TerminalWindow* raw = win.get();
     if (quitAfter > 0) Glib::signal_timeout().connect_once([raw] { raw->hide(); }, quitAfter);
@@ -618,5 +636,8 @@ int main(int argc, char** argv) {
     app->signal_command_line().connect([&rt](const Glib::RefPtr<Gio::ApplicationCommandLine>& cmd) {
         return handleCommandLine(cmd, &rt);
     }, false);
-    return app->run(argc, argv);
+    const int gtkRc = app->run(argc, argv);
+    lterm::TerminalView::finishPendingReaps();
+    if (rt.launchedCommand && rt.sawCommandExit) return rt.commandExit;
+    return gtkRc;
 }

@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <dlfcn.h>
+#include <glib.h>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -269,13 +270,27 @@ RetroAudio::~RetroAudio() {
     impl_ = nullptr;
 }
 
+void RetroAudio::resetBackoff() {
+    backoffMs_ = backoffOverrideMs_ > 0 ? backoffOverrideMs_ : 2000;
+    nextRetryUs_ = 0;
+}
+
+void RetroAudio::noteOpenFailure() {
+    const int wait = backoffOverrideMs_ > 0 ? backoffOverrideMs_ : backoffMs_;
+    nextRetryUs_ = g_get_monotonic_time() + static_cast<int64_t>(wait) * 1000;
+    if (backoffOverrideMs_ <= 0) backoffMs_ = std::min(backoffMs_ * 2, 30000);
+}
+
 void RetroAudio::configure(const RetroAudioConfig& c) {
+    const bool wasEnabled = cfg_.enabled;
     cfg_ = c;
     cfg_.volume = std::clamp(cfg_.volume, 0, 100);
     if (!cfg_.enabled) {
         shutdownBackend();
+        resetBackoff();
         return;
     }
+    if (!wasEnabled) resetBackoff();  // off -> on retries immediately
     if (!silentTest_) ensureBackend();
 }
 
@@ -284,6 +299,13 @@ void RetroAudio::setSilentForTest(bool silent) {
     if (silent) shutdownBackend();
     backendTried_ = silent;
     backendOk_ = false;
+}
+
+void RetroAudio::setForceOpenFailForTest(bool fail) { forceOpenFail_ = fail; }
+
+void RetroAudio::setRetryBackoffMsForTest(int ms) {
+    backoffOverrideMs_ = std::max(0, ms);
+    resetBackoff();
 }
 
 int RetroAudio::queuedForTest() const {
@@ -296,17 +318,23 @@ bool RetroAudio::backendLoadedForTest() const { return impl_ && impl_->alsa.lib;
 
 void RetroAudio::ensureBackend() {
     if (backendOk_ || silentTest_ || !impl_) return;
+    if (g_get_monotonic_time() < nextRetryUs_) return;
     ++backendAttempts_;
     backendOk_ = false;
-    if (!loadAlsa(impl_->alsa)) return;
+    if (!loadAlsa(impl_->alsa)) {
+        noteOpenFailure();
+        return;
+    }
     snd_pcm_t* pcm = nullptr;
-    if (impl_->alsa.open(&pcm, "default", kPcmPlayback, kPcmNonblock) < 0 || !pcm) {
+    if (forceOpenFail_ || impl_->alsa.open(&pcm, "default", kPcmPlayback, kPcmNonblock) < 0 || !pcm) {
         unloadAlsa(impl_->alsa);
+        noteOpenFailure();
         return;
     }
     if (impl_->alsa.set_params(pcm, kFmtS16, kAccessRw, 1, kRate, 1, 40000) < 0) {
         impl_->alsa.close(pcm);
         unloadAlsa(impl_->alsa);
+        noteOpenFailure();
         return;
     }
     impl_->pcm = pcm;
@@ -338,6 +366,7 @@ void RetroAudio::ensureBackend() {
         }
     });
     backendOk_ = true;
+    resetBackoff();
 }
 
 void RetroAudio::shutdownBackend() {
@@ -359,6 +388,7 @@ void RetroAudio::shutdownBackend() {
     }
     backendOk_ = false;
     backendTried_ = false;
+    resetBackoff();
 }
 
 void RetroAudio::enqueue(std::vector<int16_t> pcm) {

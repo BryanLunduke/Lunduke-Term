@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -209,6 +210,15 @@ bool TerminalView::wantsGlArea() const {
     return true;
 }
 
+bool TerminalView::keepsGlArea() const {
+    if (glFailed_ || opts_.renderer == "cpu") return false;
+    // Keep a realized GtkGLArea (and its Mesa/llvmpipe context) while this profile can
+    // turn GL back on. Destroying and recreating it on every Ctrl+Shift+E reallocates
+    // LLVM JIT shader arenas and ratchets RSS. plain/modern/teletype stay GL-free.
+    if (profile_.id == "plain" || profile_.id == "modern" || profile_.id == "teletype") return false;
+    return true;
+}
+
 void TerminalView::ensureGlArea() {
     if (gl_) return;
     gl_.reset(new Gtk::GLArea);
@@ -271,7 +281,38 @@ int pendingReaps_ = 0;
 struct Reap {
     pid_t pid;
     guint timer = 0;
+    guint watch = 0;
 };
+std::vector<Reap*> reaps_;
+
+void dropReap(Reap* r) {
+    if (!r) return;
+    if (r->timer) {
+        g_source_remove(r->timer);
+        r->timer = 0;
+    }
+    if (r->watch) {
+        g_source_remove(r->watch);
+        r->watch = 0;
+    }
+    g_spawn_close_pid(r->pid);
+    reaps_.erase(std::remove(reaps_.begin(), reaps_.end(), r), reaps_.end());
+    --pendingReaps_;
+    delete r;
+}
+
+bool childStillRunning(pid_t pid) {
+    siginfo_t si{};
+    return waitid(P_PID, static_cast<id_t>(pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == 0;
+}
+
+void killReap(Reap* r) {
+    if (!r) return;
+    if (childStillRunning(r->pid)) {
+        kill(-r->pid, SIGKILL);
+        kill(r->pid, SIGKILL);
+    }
+}
 }  // namespace
 
 int TerminalView::pendingReaps() { return pendingReaps_; }
@@ -279,25 +320,58 @@ int TerminalView::pendingReaps() { return pendingReaps_; }
 void TerminalView::reapInBackground(pid_t pid, unsigned killAfterMs) {
     auto* r = new Reap{pid};
     ++pendingReaps_;
+    reaps_.push_back(r);
     r->timer = g_timeout_add(killAfterMs, [](gpointer d) -> gboolean {
         auto* r = static_cast<Reap*>(d);
         r->timer = 0;
         // Still ours and not reaped yet (WNOWAIT leaves a zombie for the child watch): kill the
         // process group the child leads, and the child.
-        siginfo_t si{};
-        if (waitid(P_PID, static_cast<id_t>(r->pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == 0) {
-            kill(-r->pid, SIGKILL);
-            kill(r->pid, SIGKILL);
-        }
+        killReap(r);
         return G_SOURCE_REMOVE;
     }, r);
-    g_child_watch_add(pid, [](GPid p, gint, gpointer d) {
+    r->watch = g_child_watch_add(pid, [](GPid, gint, gpointer d) {
         auto* r = static_cast<Reap*>(d);
-        if (r->timer) g_source_remove(r->timer);
-        g_spawn_close_pid(p);
-        --pendingReaps_;
-        delete r;
+        r->watch = 0;
+        dropReap(r);
     }, r);
+}
+
+void TerminalView::finishPendingReaps(unsigned timeoutMs) {
+    if (pendingReaps_ <= 0) return;
+    std::vector<pid_t> pids;
+    pids.reserve(reaps_.size());
+    for (Reap* r : reaps_) {
+        pids.push_back(r->pid);
+        if (r->timer) {
+            g_source_remove(r->timer);
+            r->timer = 0;
+        }
+        killReap(r);
+    }
+    const gint64 deadline = g_get_monotonic_time() + static_cast<gint64>(timeoutMs) * 1000;
+    while (pendingReaps_ > 0 && g_get_monotonic_time() < deadline) {
+        if (!g_main_context_iteration(nullptr, FALSE)) g_usleep(2000);
+    }
+    // Child watches may not run after Gtk::Application::run() returns. Reap ourselves.
+    for (pid_t pid : pids) {
+        Reap* r = nullptr;
+        for (Reap* cand : reaps_)
+            if (cand->pid == pid) {
+                r = cand;
+                break;
+            }
+        if (!r) continue;
+        int st = 0;
+        pid_t w = waitpid(r->pid, &st, WNOHANG);
+        if (w == 0) {
+            killReap(r);
+            for (int i = 0; i < 50 && w == 0; ++i) {
+                g_usleep(2000);
+                w = waitpid(r->pid, &st, WNOHANG);
+            }
+        }
+        if (w == r->pid || (w < 0 && errno == ECHILD)) dropReap(r);
+    }
 }
 
 TerminalView::~TerminalView() {
@@ -322,6 +396,7 @@ TerminalView::~TerminalView() {
     disconnectAfterPaint();
     bellTimer_.disconnect();
     blink_.disconnect();
+    textBlink_.disconnect();
     io_.disconnect();
     ptyIdle_.disconnect();
     compressIdle_.disconnect();
@@ -515,6 +590,32 @@ void TerminalView::noteBlinkActivity() {
     updateBlink();
 }
 
+bool TerminalView::animationsEnabled() const {
+    if (auto s = Gtk::Settings::get_default()) return s->property_gtk_enable_animations().get_value();
+    return true;
+}
+
+void TerminalView::updateTextBlink() {
+    const bool want = visibleBlink_ && visible_ && animationsEnabled();
+    if (want && !textBlink_.connected()) {
+        textBlinkOff_ = false;
+        textBlink_ = Glib::signal_timeout().connect(
+            [this] {
+                textBlinkOff_ = !textBlinkOff_;
+                fullRepaint_ = contentDirty_ = true;
+                requestFrame();
+                return true;
+            },
+            550);
+    } else if (!want && textBlink_.connected()) {
+        textBlink_.disconnect();
+    }
+    if (!want && textBlinkOff_) {
+        textBlinkOff_ = false;
+        fullRepaint_ = contentDirty_ = true;
+    }
+}
+
 void TerminalView::applyProfile() {
     // A user font that is not installed falls back to the profile's fonts, never to the
     // proportional default sans that fontconfig would substitute (resolveViewFont).
@@ -666,7 +767,7 @@ void TerminalView::chooseMode() {
         area_.show();
         if (gl_) gl_->hide();
         if (refocus || !get_realized()) area_.grab_focus();
-        if (m != Mode::Gl) releaseGlArea();
+        if (!keepsGlArea()) releaseGlArea();
     }
     effectsSourceStale_ = true;
     signalBackend.emit(backendName());
@@ -774,7 +875,7 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             const bool inverse = session_->reverseVideo() != bellFlash_;
             const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
             const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
-            gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor);
+            gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor, textBlinkOff_);
             glPipe_->updateSourceFromTexture(gpu_->sceneTexture(), static_cast<float>(t));
         } else if (src_) {
             cairo_surface_flush(src_);
@@ -1081,6 +1182,14 @@ bool TerminalView::updateContent() {
                                                              : Grid::CursorShape::Block;
     next_.cursorHollow = !active_;
     if (blinkOff_ || holding_) next_.cursorVisible = false;
+    visibleBlink_ = false;
+    for (int r = 0; r < next_.rows && !visibleBlink_; ++r)
+        for (int c = 0; c < next_.cols; ++c)
+            if (next_.at(r, c).blink && next_.at(r, c).width != 0) {
+                visibleBlink_ = true;
+                break;
+            }
+    updateTextBlink();
     const bool full = fullRepaint_ || next_.rows != cur_.rows || next_.cols != cur_.cols;
     std::vector<char> rows = full ? std::vector<char>(static_cast<size_t>(next_.rows), 1) : changedRows(cur_, next_);
     int r0 = -1, r1 = -1, n = 0;
@@ -1099,7 +1208,7 @@ bool TerminalView::updateContent() {
             cairo_set_source_rgb(c, clearColor.r / 255.0, clearColor.g / 255.0, clearColor.b / 255.0);
             cairo_paint(c);
         }
-        painter_->paintRows(c, next_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &rows, w_);
+        painter_->paintRows(c, next_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &rows, w_, textBlinkOff_);
         cairo_destroy(c);
     }
     std::swap(cur_, next_);

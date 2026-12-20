@@ -331,5 +331,32 @@ int main() {
         cairo_surface_destroy(a);
         cairo_surface_destroy(b);
     }
+
+    {
+        Grid blinkGrid;
+        blinkGrid.resize(1, 8);
+        blinkGrid.cursorVisible = false;
+        blinkGrid.at(0, 0).text = "B";
+        blinkGrid.at(0, 0).blink = true;
+        blinkGrid.at(0, 0).fg = Color8{220, 220, 220};
+        cairo_surface_t* vis = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8 * painter.cellWidth(), painter.cellHeight());
+        cairo_surface_t* hid = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8 * painter.cellWidth(), painter.cellHeight());
+        cairo_t* cv = cairo_create(vis);
+        cairo_t* ch = cairo_create(hid);
+        painter.paintRows(cv, blinkGrid, 0, 0, cur, bg, nullptr, 8 * painter.cellWidth(), false);
+        painter.paintRows(ch, blinkGrid, 0, 0, cur, bg, nullptr, 8 * painter.cellWidth(), true);
+        cairo_destroy(cv);
+        cairo_destroy(ch);
+        int mx = 0;
+        double mean = 0;
+        stats(pixels(vis), pixels(hid), &mx, &mean);
+        std::printf("SGR 5 blink hide: mean abs diff %.4f max %d\n", mean, mx);
+        if (mx < 20) {
+            std::fprintf(stderr, "FAIL: hidden blink phase still painted the glyph\n");
+            ++fails;
+        }
+        cairo_surface_destroy(vis);
+        cairo_surface_destroy(hid);
+    }
     return fails ? 1 : 0;
 }

@@ -156,6 +156,22 @@ int main() {
                         gpu.atlasWidth(), gpu.atlasHeight());
             CHECK(gpu.atlasGlyphs() >= 4);
             CHECK(db >= 28.0);  // GPU raster vs Cairo; CRT pipeline is not in this compare
+            Grid blinkGrid = grid;
+            blinkGrid.cursorVisible = false;
+            blinkGrid.at(0, 0).text = "B";
+            blinkGrid.at(0, 0).blink = true;
+            gpu.paint(blinkGrid, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, false);
+            std::vector<uint8_t> visPx(static_cast<size_t>(W) * H * 4), hidPx(static_cast<size_t>(W) * H * 4);
+            glBindFramebuffer(GL_FRAMEBUFFER, gpu.sceneFbo());
+            glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, visPx.data());
+            gpu.paint(blinkGrid, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, true);
+            glBindFramebuffer(GL_FRAMEBUFFER, gpu.sceneFbo());
+            glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, hidPx.data());
+            int blinkDelta = 0;
+            for (size_t i = 0; i < visPx.size(); ++i)
+                blinkDelta = std::max(blinkDelta, std::abs(int(visPx[i]) - int(hidPx[i])));
+            std::printf("gpu SGR 5 blink hide: maxdelta %d\n", blinkDelta);
+            CHECK(blinkDelta >= 20);
             gpu.release();
             CHECK(GlPipeline::programsCompiled() >= 0);
         }

@@ -186,7 +186,7 @@ static void drawDecorations(cairo_t* cr, const Cell& cell, int x, int y, int w, 
     bar(base, t, c);
 }
 
-void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 cursorColor) const {
+void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 cursorColor, bool hideBlink) const {
     PangoLayout* layout = pango_layout_new(ctx_);
     for (int r = 0; r < g.rows; ++r) {
         const int y = oy + r * cellH_;
@@ -214,7 +214,7 @@ void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 curso
             }
             const Color8 tint = cell.faint ? dimmed(isCursor ? cell.bg : cell.fg) : (isCursor ? cell.bg : cell.fg);
             const int gw = cellW_ * (cell.width == 2 ? 2 : 1);
-            if (!(cell.conceal || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
                 pango_layout_set_font_description(layout, cell.bold ? bold_ : font_);
                 PangoAttrList* attrs = nullptr;
                 if (cell.italic) {
@@ -238,7 +238,8 @@ void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 curso
                     cairo_restore(cr);
                 }
             }
-            if (cell.width != 0) drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
+            if (cell.width != 0 && !(hideBlink && cell.blink))
+                drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
         }
     }
     g_object_unref(layout);
@@ -310,7 +311,7 @@ cairo_surface_t* GridPainter::glyph(const Cell& cell) {
 }
 
 void GridPainter::paintRows(cairo_t* cr, const Grid& g, int ox, int oy, Color8 cursorColor, Color8 clear,
-                            const std::vector<char>* rows, int surfaceWidth) {
+                            const std::vector<char>* rows, int surfaceWidth, bool hideBlink) {
     for (int r = 0; r < g.rows; ++r) {
         if (rows && (r >= static_cast<int>(rows->size()) || !(*rows)[r])) continue;
         const int y = oy + r * cellH_;
@@ -342,13 +343,14 @@ void GridPainter::paintRows(cairo_t* cr, const Grid& g, int ox, int oy, Color8 c
             }
             const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
             const int gw = cellW_ * (cell.width == 2 ? 2 : 1);
-            if (!(cell.conceal || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
                 cairo_surface_t* m = glyph(cell);
                 const bool colour = cairo_image_surface_get_format(m) == CAIRO_FORMAT_ARGB32;
                 if (!colour) setColor(cr, tint);
                 paintMask(cr, m, colour, ox + c * cellW_ + blitOriginX_, y);
             }
-            if (cell.width != 0) drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
+            if (cell.width != 0 && !(hideBlink && cell.blink))
+                drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
             if (isCursor && !solid) {
                 const int w = cellW_ * (cell.width == 2 ? 2 : 1);
                 const int x = ox + c * cellW_;

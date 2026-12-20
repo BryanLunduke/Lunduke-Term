@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <glib.h>
 
 using namespace lterm;
 
@@ -103,6 +104,43 @@ int main() {
         CHECK(!a.backendAvailable());
         CHECK(!a.backendLoadedForTest());
         std::printf("audio lifecycle: disable/re-enable attempts %d -> %d\n", attempts1, a.backendAttemptsForTest());
+    }
+
+    {
+        RetroAudio& a = RetroAudio::instance();
+        a.setSilentForTest(false);
+        a.setForceOpenFailForTest(true);
+        a.setRetryBackoffMsForTest(250);
+        RetroAudioConfig c;
+        c.enabled = true;
+        c.volume = 40;
+        c.keyClick = KeyClickStyle::SoftThock;
+        c.bell = BellSound::Vt100;
+        a.configure(c);
+        const int attempts1 = a.backendAttemptsForTest();
+        CHECK(attempts1 >= 1);
+        CHECK(!a.backendAvailable());
+        CHECK(!a.backendLoadedForTest());  // failed open still dlcloses
+        a.playBell();
+        a.playKeyClick();
+        a.playCrtThunk();
+        CHECK(a.backendAttemptsForTest() == attempts1);  // backoff: repeated events do not reopen
+        c.enabled = false;
+        a.configure(c);
+        c.enabled = true;
+        a.configure(c);
+        CHECK(a.backendAttemptsForTest() > attempts1);  // disable/re-enable retries immediately
+        const int attempts2 = a.backendAttemptsForTest();
+        a.playBell();
+        CHECK(a.backendAttemptsForTest() == attempts2);
+        g_usleep(300 * 1000);
+        a.playBell();
+        CHECK(a.backendAttemptsForTest() > attempts2);  // after the backoff window, retry once
+        a.setForceOpenFailForTest(false);
+        a.setRetryBackoffMsForTest(0);
+        c.enabled = false;
+        a.configure(c);
+        std::printf("audio backoff: attempts %d -> %d -> %d\n", attempts1, attempts2, a.backendAttemptsForTest());
     }
 
     {

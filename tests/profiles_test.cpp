@@ -62,6 +62,7 @@ int main() {
     }
     CHECK(findProfile("plain") && !findProfile("plain")->crtAspect);
     CHECK(findProfile("modern") && !findProfile("modern")->crtAspect);
+    CHECK(findProfile("modern") && !findProfile("modern")->effects);  // idles like plain
     CHECK(findProfile("amber") && findProfile("amber")->crtAspect && findProfile("amber")->termCols == 80 &&
           findProfile("amber")->termRows == 24);
     CHECK(findProfile("pixel-40col") && findProfile("pixel-40col")->termCols == 40 &&
@@ -73,7 +74,7 @@ int main() {
         for (int i = 1; i < 16; ++i) CHECK(greyOf(plain.effectsPalette[i]) >= (i == 8 ? 0.37f : 0.49f));
     }
     for (const auto& p : all) {
-        if (p.id == "plain" || p.id == "teletype") continue;
+        if (p.id == "plain" || p.id == "teletype" || p.id == "modern") continue;
         CHECK(p.effects);
         CHECK(greyOf(p.palette[0]) < 0.05f);  // black stays black
         // Monochrome tubes show only brightness; colour (chroma 1) tubes keep the hue as well.
