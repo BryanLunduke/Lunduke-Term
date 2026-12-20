@@ -543,7 +543,7 @@ bool VtermSession::spawn(const SpawnOptions& opts) {
 
 bool VtermSession::readAvailable(int64_t budgetUs, bool* more) {
     if (more) *more = false;
-    char buf[16384];
+    char buf[65536];
     using Clock = std::chrono::steady_clock;
     const bool timed = budgetUs > 0;
     const Clock::time_point deadline = Clock::now() + std::chrono::microseconds(timed ? budgetUs : 0);
@@ -555,11 +555,17 @@ bool VtermSession::readAvailable(int64_t budgetUs, bool* more) {
                 // Yield while bytes are already waiting, even when the parser is fast enough
                 // to empty a kernel buffer inside the time budget. Otherwise a flood wakes the
                 // fd watch, drains it, and paints an uncapped frame every time.
+                // A full 64 KiB read means more bytes are likely already queued: skip poll()
+                // and read again until the 10 ms slice expires so Ctrl+C stays snappy.
+                if (Clock::now() >= deadline) {
+                    if (more) *more = true;
+                    return true;
+                }
+                if (n == static_cast<ssize_t>(sizeof buf)) continue;
                 pollfd pfd{};
                 pfd.fd = fd_;
                 pfd.events = POLLIN;
-                const bool waiting = Clock::now() >= deadline || (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN));
-                if (waiting) {
+                if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
                     if (more) *more = true;
                     return true;
                 }
@@ -1289,7 +1295,7 @@ void VtermSession::readCacheRow(int r, int off) const {
     }
 }
 
-void VtermSession::fillGrid(Grid& grid, int scrollOffset) const {
+const Grid& VtermSession::filledGrid(int scrollOffset) const {
     pullAppColors();
     const bool alt = altScreen();
     int off = 0;
@@ -1353,8 +1359,7 @@ void VtermSession::fillGrid(Grid& grid, int scrollOffset) const {
                     viewCache_.cursorVisible = true;
                     viewCache_.cursorRow = viewRow;
                 }
-                grid = viewCache_;
-                return;
+                return viewCache_;
             }
         } else if (delta != 0) {
             viewFull_ = true;
@@ -1393,8 +1398,10 @@ void VtermSession::fillGrid(Grid& grid, int scrollOffset) const {
         viewCache_.cursorVisible = true;
         viewCache_.cursorRow = viewRow;
     }
-    grid = viewCache_;
+    return viewCache_;
 }
+
+void VtermSession::fillGrid(Grid& grid, int scrollOffset) const { grid = filledGrid(scrollOffset); }
 
 std::string VtermSession::hyperlinkAt(long line, int col) const {
     GhosttyGridRef ref{};

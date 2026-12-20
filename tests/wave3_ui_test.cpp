@@ -345,6 +345,16 @@ int main(int argc, char** argv) {
         w.show();
         w.start();
         pump(250);
+        if (TerminalView* hv = w.view()) {
+            hv->session().feed("see https://example.com/hover-cache now\r\n");
+            pump(80);
+            int row = 0, col = 0;
+            // Cell under the URL: motion twice on the same cell must keep the hit.
+            hv->cellAtLogical(hv->marginX() + 40, hv->marginY() + 8, row, col);
+            hv->testMotion(hv->marginX() + 40, hv->marginY() + 8, 0);
+            hv->testMotion(hv->marginX() + 41, hv->marginY() + 8, 0);
+            pump(40);
+        }
         w.showProfileGallery();
         pump(150);
         ProfileGallery* g = w.profileGallery();
@@ -358,6 +368,14 @@ int main(int argc, char** argv) {
             CHECK(w.view() && w.view()->profile().id == "trs-80");
             g->hide();
         }
+        CHECK(waitFor([&] { return !w.profileGallery(); }, 1000));  // closed gallery is released
+        w.showProfileGallery();
+        pump(120);
+        g = w.profileGallery();
+        CHECK(g && g->get_visible());
+        CHECK(g && g->cardCount() >= 22);
+        if (g) g->hide();
+        CHECK(waitFor([&] { return !w.profileGallery(); }, 1000));
         w.showSettings();
         pump(120);
         SettingsDialog* d = w.settingsDialog();
@@ -375,6 +393,15 @@ int main(int argc, char** argv) {
             CHECK(w.view() && w.view()->options().screensaverMin == 10);
             d->hide();
         }
+        CHECK(waitFor([&] { return !w.settingsDialog(); }, 1000));  // closed Preferences is released
+        w.showSettings();
+        pump(120);
+        d = w.settingsDialog();
+        CHECK(d && d->get_visible());
+        CHECK(d && d->retroAudio.get_active());
+        CHECK(d && d->keyClick.get_active_id() == "thock");
+        if (d) d->hide();
+        CHECK(waitFor([&] { return !w.settingsDialog(); }, 1000));
         w.hide();
     }
 

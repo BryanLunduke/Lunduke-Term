@@ -103,6 +103,10 @@ void surfaceToAtlas(cairo_surface_t* s, bool colour, std::vector<uint8_t>& out, 
 
 long GpuGridRenderer::programsCompiled() { return gGpuPrograms; }
 
+namespace {
+long gGpuUniformLookups = 0;
+}
+
 GpuGridRenderer::GpuGridRenderer() = default;
 
 GpuGridRenderer::~GpuGridRenderer() = default;
@@ -201,6 +205,7 @@ bool GpuGridRenderer::init() {
     attr(3, 4, offsetof(Instance, r));
     attr(4, 1, offsetof(Instance, mode));
     glBindVertexArray(0);
+    lookUpUniforms();
     atlasW_ = atlasH_ = 1024;
     glGenTextures(1, &texAtlas_);
     glBindTexture(GL_TEXTURE_2D, texAtlas_);
@@ -223,8 +228,28 @@ void GpuGridRenderer::release() {
     if (prog_) glDeleteProgram(prog_);
     fboScene_ = texScene_ = texAtlas_ = vboInst_ = vboQuad_ = vao_ = prog_ = 0;
     atlas_.clear();
+    solids_.clear();
+    glyphs_.clear();
+    instCap_ = 0;
+    locView_ = locAtlas_ = -1;
     ok_ = false;
     w_ = h_ = 0;
+}
+
+void GpuGridRenderer::lookUpUniforms() {
+    ++gGpuUniformLookups;
+    locView_ = glGetUniformLocation(prog_, "view");
+    ++gGpuUniformLookups;
+    locAtlas_ = glGetUniformLocation(prog_, "atlas");
+}
+
+long GpuGridRenderer::uniformLookups() { return gGpuUniformLookups; }
+
+void GpuGridRenderer::ensureInstanceCapacity(size_t count) {
+    if (count <= instCap_ && instCap_ > 0) return;
+    instCap_ = std::max(count, instCap_ ? instCap_ * 2 : size_t{256});
+    glBindBuffer(GL_ARRAY_BUFFER, vboInst_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(instCap_ * sizeof(Instance)), nullptr, GL_STREAM_DRAW);
 }
 
 void GpuGridRenderer::resize(int width, int height) {
@@ -314,8 +339,10 @@ void GpuGridRenderer::uploadAtlasRect(int x, int y, int w, int h, bool, const ui
 
 AtlasEntry* GpuGridRenderer::glyphEntry(const Cell& cell) {
     if (!painter_) return nullptr;
-    Key key{cell.text.str(), static_cast<uint8_t>((cell.bold ? 1 : 0) | (cell.italic ? 2 : 0)),
-            static_cast<uint8_t>(cell.width == 2 ? 2 : 1)};
+    Key key;
+    key.text = cell.text;
+    key.flags = static_cast<uint8_t>((cell.bold ? 1 : 0) | (cell.italic ? 2 : 0));
+    key.width = static_cast<uint8_t>(cell.width == 2 ? 2 : 1);
     auto it = atlas_.find(key);
     if (it != atlas_.end()) return &it->second;
     cairo_surface_t* m = painter_->cachedGlyph(cell);
@@ -394,93 +421,143 @@ void GpuGridRenderer::flush(const std::vector<Instance>& inst) {
     if (inst.empty()) return;
     glBindVertexArray(vao_);
     glBindBuffer(GL_ARRAY_BUFFER, vboInst_);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(inst.size() * sizeof(Instance)), inst.data(), GL_STREAM_DRAW);
+    ensureInstanceCapacity(inst.size());
+    glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(inst.size() * sizeof(Instance)), inst.data());
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(inst.size()));
     glBindVertexArray(0);
 }
 
-void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink) {
+void GpuGridRenderer::emitRow(const Grid& g, int r, int originX, int originY, int cellW, int cellH, int blitX,
+                              Color8 cursorColor, Color8 clear, bool hideBlink) {
+    const int y = originY + r * cellH;
+    int c = 0;
+    while (c < g.cols) {
+        int e = c + 1;
+        while (e < g.cols && g.at(r, e).bg == g.at(r, c).bg) ++e;
+        if (g.at(r, c).bg != clear)
+            pushSolid(solids_, float(originX + c * cellW), float(y), float((e - c) * cellW), float(cellH), g.at(r, c).bg);
+        c = e;
+    }
+    for (c = 0; c < g.cols; ++c) {
+        const Cell& cell = g.at(r, c);
+        const bool isCursor = g.cursorVisible && r == g.cursorRow && c == g.cursorCol;
+        const bool solid = isCursor && g.cursorShape == Grid::CursorShape::Block && !g.cursorHollow;
+        const int gw = cellW * (cell.width == 2 ? 2 : 1);
+        const int x = originX + c * cellW;
+        if (solid) pushSolid(solids_, float(x), float(y), float(gw), float(cellH), cursorColor);
+        const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
+        if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+            if (AtlasEntry* ge = glyphEntry(cell)) {
+                Instance i{};
+                i.x = float(x + blitX);
+                i.y = float(y);
+                i.w = float(ge->w);
+                i.h = float(ge->h);
+                i.u0 = float(ge->x) / float(atlasW_);
+                i.v0 = float(ge->y) / float(atlasH_);
+                i.u1 = float(ge->x + ge->w) / float(atlasW_);
+                i.v1 = float(ge->y + ge->h) / float(atlasH_);
+                i.r = tint.r / 255.f;
+                i.g = tint.g / 255.f;
+                i.b = tint.b / 255.f;
+                i.a = 1.f;
+                i.mode = ge->colour ? 2.f : 1.f;
+                glyphs_.push_back(i);
+            }
+        }
+        if (cell.width != 0 && !(hideBlink && cell.blink)) drawDecorations(solids_, cell, x, y, gw, cellH, tint);
+        if (isCursor && !solid) {
+            if (g.cursorHollow) {
+                const int lw = std::max(1, painter_->scale());
+                pushSolid(solids_, float(x), float(y), float(gw), float(lw), cursorColor);
+                pushSolid(solids_, float(x), float(y + cellH - lw), float(gw), float(lw), cursorColor);
+                pushSolid(solids_, float(x), float(y), float(lw), float(cellH), cursorColor);
+                pushSolid(solids_, float(x + gw - lw), float(y), float(lw), float(cellH), cursorColor);
+            } else if (g.cursorShape == Grid::CursorShape::Underline) {
+                const int t = std::max(2 * painter_->scale(), cellH / 8);
+                pushSolid(solids_, float(x), float(y + cellH - t), float(gw), float(t), cursorColor);
+            } else {
+                pushSolid(solids_, float(x), float(y), float(std::max(2 * painter_->scale(), cellW / 8)), float(cellH),
+                          cursorColor);
+            }
+        }
+    }
+}
+
+void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink,
+                            const std::vector<char>* rows) {
     if (!ok_ || !painter_ || !texScene_) return;
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
     glViewport(0, 0, w_, h_);
-    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_DEPTH_TEST);
     glClearColor(clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, 1.f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glUseProgram(prog_);
-    glUniform2f(glGetUniformLocation(prog_, "view"), static_cast<float>(w_), static_cast<float>(h_));
-    glUniform1i(glGetUniformLocation(prog_, "atlas"), 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, texAtlas_);
 
     const int cellW = painter_->cellWidth();
     const int cellH = painter_->cellHeight();
     const int blitX = painter_->blitOriginX();
-    std::vector<Instance> solids, glyphs;
-    solids.reserve(static_cast<size_t>(g.rows * g.cols));
-    glyphs.reserve(static_cast<size_t>(g.rows * g.cols));
+    const size_t cap = static_cast<size_t>(std::max(1, g.rows) * std::max(1, g.cols));
+    if (solids_.capacity() < cap) solids_.reserve(cap);
+    if (glyphs_.capacity() < cap) glyphs_.reserve(cap);
+    solids_.clear();
+    glyphs_.clear();
+    rowsPainted_ = 0;
 
-    for (int r = 0; r < g.rows; ++r) {
-        const int y = originY + r * cellH;
-        int c = 0;
-        while (c < g.cols) {
-            int e = c + 1;
-            while (e < g.cols && g.at(r, e).bg == g.at(r, c).bg) ++e;
-            if (g.at(r, c).bg != clear)
-                pushSolid(solids, float(originX + c * cellW), float(y), float((e - c) * cellW), float(cellH), g.at(r, c).bg);
-            c = e;
+    bool full = rows == nullptr;
+    if (!full) {
+        int dirty = 0;
+        for (int r = 0; r < g.rows; ++r)
+            if (r < static_cast<int>(rows->size()) && (*rows)[static_cast<size_t>(r)]) ++dirty;
+        if (dirty == 0) {
+            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+            return;
         }
-        for (c = 0; c < g.cols; ++c) {
-            const Cell& cell = g.at(r, c);
-            const bool isCursor = g.cursorVisible && r == g.cursorRow && c == g.cursorCol;
-            const bool solid = isCursor && g.cursorShape == Grid::CursorShape::Block && !g.cursorHollow;
-            const int gw = cellW * (cell.width == 2 ? 2 : 1);
-            const int x = originX + c * cellW;
-            if (solid) pushSolid(solids, float(x), float(y), float(gw), float(cellH), cursorColor);
-            const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
-            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
-                if (AtlasEntry* ge = glyphEntry(cell)) {
-                    Instance i{};
-                    i.x = float(x + blitX);
-                    i.y = float(y);
-                    i.w = float(ge->w);
-                    i.h = float(ge->h);
-                    i.u0 = float(ge->x) / float(atlasW_);
-                    i.v0 = float(ge->y) / float(atlasH_);
-                    i.u1 = float(ge->x + ge->w) / float(atlasW_);
-                    i.v1 = float(ge->y + ge->h) / float(atlasH_);
-                    i.r = tint.r / 255.f;
-                    i.g = tint.g / 255.f;
-                    i.b = tint.b / 255.f;
-                    i.a = 1.f;
-                    i.mode = ge->colour ? 2.f : 1.f;
-                    glyphs.push_back(i);
-                }
-            }
-            if (cell.width != 0 && !(hideBlink && cell.blink)) drawDecorations(solids, cell, x, y, gw, cellH, tint);
-            if (isCursor && !solid) {
-                if (g.cursorHollow) {
-                    const int lw = std::max(1, painter_->scale());
-                    pushSolid(solids, float(x), float(y), float(gw), float(lw), cursorColor);
-                    pushSolid(solids, float(x), float(y + cellH - lw), float(gw), float(lw), cursorColor);
-                    pushSolid(solids, float(x), float(y), float(lw), float(cellH), cursorColor);
-                    pushSolid(solids, float(x + gw - lw), float(y), float(lw), float(cellH), cursorColor);
-                } else if (g.cursorShape == Grid::CursorShape::Underline) {
-                    const int t = std::max(2 * painter_->scale(), cellH / 8);
-                    pushSolid(solids, float(x), float(y + cellH - t), float(gw), float(t), cursorColor);
-                } else {
-                    pushSolid(solids, float(x), float(y), float(std::max(2 * painter_->scale(), cellW / 8)), float(cellH),
-                              cursorColor);
-                }
-            }
-        }
+        full = dirty >= g.rows;
     }
-    flush(solids);
-    flush(glyphs);
+
+    if (full) {
+        glDisable(GL_SCISSOR_TEST);
+        glClear(GL_COLOR_BUFFER_BIT);
+        for (int r = 0; r < g.rows; ++r) {
+            emitRow(g, r, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
+            ++rowsPainted_;
+        }
+    } else {
+        glEnable(GL_SCISSOR_TEST);
+        int r = 0;
+        while (r < g.rows) {
+            if (r >= static_cast<int>(rows->size()) || !(*rows)[static_cast<size_t>(r)]) {
+                ++r;
+                continue;
+            }
+            int r1 = r + 1;
+            while (r1 < g.rows && r1 < static_cast<int>(rows->size()) && (*rows)[static_cast<size_t>(r1)]) ++r1;
+            const int y0 = std::max(0, originY + r * cellH);
+            const int y1 = std::min(h_, originY + r1 * cellH);
+            if (y1 > y0) {
+                // Pixel y=0 is stored at framebuffer y=0 (same convention as the vertex shader).
+                glScissor(0, y0, w_, y1 - y0);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            for (int rr = r; rr < r1; ++rr) {
+                emitRow(g, rr, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
+                ++rowsPainted_;
+            }
+            r = r1;
+        }
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(prog_);
+    glUniform2f(locView_, static_cast<float>(w_), static_cast<float>(h_));
+    glUniform1i(locAtlas_, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texAtlas_);
+    flush(solids_);
+    flush(glyphs_);
     glDisable(GL_BLEND);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }

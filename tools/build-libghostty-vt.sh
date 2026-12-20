@@ -13,7 +13,68 @@ CACHE=${LTERM_TARBALL_CACHE:-$ROOT/third_party/cache}
 # shellcheck disable=SC1090
 source "$PINS"
 
+strip_ghostty_debug() {
+    local lib=$PREFIX/lib/libghostty-vt.a
+    [[ -f $lib ]] || return 0
+    # Zig ReleaseFast still emits DWARF into the static archive (~11 MiB). The archive
+    # uses GNU long member names, so objcopy/strip on the .a itself fails; extract each
+    # ELF member, strip debug sections, and repack. Debug builds of Lunduke Terminal keep
+    # their own DWARF because only this third-party archive is stripped.
+    python3 - "$lib" <<'PY'
+import os, subprocess, sys, tempfile
+
+path = sys.argv[1]
+data = open(path, "rb").read()
+if data[:8] != b"!<arch>\n":
+    sys.exit(0)
+off = 8
+longnames = b""
+members = []
+while off + 60 <= len(data):
+    hdr = data[off:off + 60]
+    raw = hdr[:16]
+    size = int(hdr[48:58].decode().strip() or "0")
+    body = data[off + 60:off + 60 + size]
+    name = raw.decode("ascii", "replace").rstrip()
+    if name == "//":
+        longnames = body
+    elif name.startswith("/") and name[1:].isdigit():
+        idx = int(name[1:])
+        end = longnames.find(b"/\n", idx)
+        if end < 0:
+            end = longnames.find(b"\n", idx)
+        members.append(longnames[idx:end].decode())
+        members[-1] = (members[-1], body)
+    elif name not in ("/", "//"):
+        members.append((name.rstrip("/"), body))
+    off += 60 + size + (size & 1)
+
+tmpdir = tempfile.mkdtemp(prefix="lterm-gv-strip-")
+objs = []
+try:
+    for i, (name, body) in enumerate(members):
+        if not body.startswith(b"\x7fELF"):
+            continue
+        out = os.path.join(tmpdir, "m%04d.o" % i)
+        with open(out, "wb") as f:
+            f.write(body)
+        subprocess.check_call(["objcopy", "--strip-debug", out])
+        objs.append(out)
+    stripped = path + ".stripped"
+    subprocess.check_call(["ar", "rcs", stripped] + objs)
+    os.replace(stripped, path)
+finally:
+    for root, dirs, files in os.walk(tmpdir, topdown=False):
+        for fn in files:
+            os.remove(os.path.join(root, fn))
+        for d in dirs:
+            os.rmdir(os.path.join(root, d))
+    os.rmdir(tmpdir)
+PY
+}
+
 if [[ -f $PREFIX/lib/libghostty-vt.a && -f $PREFIX/PINNED && $(cat "$PREFIX/PINNED") == "$LIBGHOSTTY_VERSION+$ZIG_VERSION" ]]; then
+    strip_ghostty_debug
     exit 0
 fi
 
@@ -63,5 +124,6 @@ rm -rf "$PREFIX/lib" "$PREFIX/include" "$PREFIX/lib/pkgconfig"
         -Doptimize=ReleaseFast \
         -Dcpu=baseline
 )
+strip_ghostty_debug
 printf '%s\n' "$LIBGHOSTTY_VERSION+$ZIG_VERSION" > "$PREFIX/PINNED"
 echo "build-libghostty-vt: installed $LIBGHOSTTY_VERSION with Zig $ZIG_VERSION into $PREFIX" >&2

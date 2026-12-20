@@ -91,6 +91,11 @@ int main() {
         CHECK(idx.find(mix, "[A-Z]", re).size() >= 5);
         CHECK(idx.find(mix, "[A-Z]+", re).size() >= 2);
         CHECK(idx.find(mix, "[a-z]+", re).size() >= 3);
+        re.caseSensitive = true;
+        auto hat = idx.find(mix, "^Hello", re);
+        CHECK(hat.size() == 1);
+        if (hat.size() == 1) CHECK(hat[0].start.col == 0);
+        CHECK(idx.find(mix, "xyz +$", re).size() == 1);
     }
     {
         // History beyond the limit is gone and is not found; a full 10000-line search is fast.

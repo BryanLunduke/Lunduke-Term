@@ -172,6 +172,10 @@ int main() {
                 blinkDelta = std::max(blinkDelta, std::abs(int(visPx[i]) - int(hidPx[i])));
             std::printf("gpu SGR 5 blink hide: maxdelta %d\n", blinkDelta);
             CHECK(blinkDelta >= 20);
+            std::vector<char> oneRow(static_cast<size_t>(blinkGrid.rows), 0);
+            oneRow[0] = 1;
+            gpu.paint(blinkGrid, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, false, &oneRow);
+            CHECK(gpu.rowsPainted() == 1);
             gpu.release();
             CHECK(GlPipeline::programsCompiled() >= 0);
         }

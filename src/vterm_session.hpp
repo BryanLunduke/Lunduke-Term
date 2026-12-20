@@ -156,6 +156,9 @@ public:
     // Screen (+ scrollback when scrollOffset > 0: the view shows scrollOffset lines of history
     // above the screen and hides as many bottom rows).
     void fillGrid(Grid& g, int scrollOffset = 0) const;
+    // Updates the internal viewport cache and returns it. Callers that only read the
+    // cells (or copy dirty rows) avoid the ~grid-sized assignment fillGrid() still does.
+    const Grid& filledGrid(int scrollOffset = 0) const;
     // Rows read from the VT engine on the last fillGrid (tests: scrolled views reuse cached rows).
     int lastFillRowsRead() const { return lastFillRowsRead_; }
     void setColors(Color8 fg, Color8 bg, const std::array<Color8, 16>& palette, float minFgGrey);

@@ -3,7 +3,7 @@ project('lunduke-terminal', 'cpp',
   version : '1.1.0',
   license : 'GPL-3.0-or-later',
   meson_version : '>=0.56',
-  default_options : ['cpp_std=c++17', 'warning_level=2', 'buildtype=release'])
+  default_options : ['cpp_std=c++17', 'warning_level=2', 'buildtype=release', 'b_ndebug=if-release'])
 
 gtkmm_dep = dependency('gtkmm-3.0', version : '>=3.24')
 pangocairo_dep = dependency('pangocairo')
@@ -14,6 +14,23 @@ if get_option('b_sanitize') != 'none'
 endif
 # --version and TERM_PROGRAM_VERSION. Before any target: meson only allows project arguments there.
 add_project_arguments('-DLTERM_VERSION="@0@"'.format(meson.project_version()), language : 'cpp')
+# --gc-sections on every build; LTO / hidden visibility only on Release so debug and
+# sanitizer builds stay fast and fully debuggable. debian/rules uses buildtype=plain
+# and keeps the distro's own flags.
+add_project_arguments('-ffunction-sections', '-fdata-sections', language : 'cpp')
+add_project_link_arguments('-Wl,--gc-sections', language : 'cpp')
+if get_option('buildtype') == 'release' or get_option('buildtype') == 'minsize'
+  add_project_arguments('-fvisibility=hidden', '-fvisibility-inlines-hidden', language : 'cpp')
+  if meson.get_compiler('cpp').has_argument('-flto=auto')
+    add_project_arguments('-flto=auto', language : 'cpp')
+    add_project_link_arguments('-flto=auto', language : 'cpp')
+  elif meson.get_compiler('cpp').has_argument('-flto')
+    add_project_arguments('-flto', language : 'cpp')
+    add_project_link_arguments('-flto', language : 'cpp')
+  endif
+  # Drop any remaining DWARF that a static library still contributed.
+  add_project_link_arguments('-Wl,--strip-debug', language : 'cpp')
+endif
 
 # libghostty-vt, linked statically (third_party/ghostty-vt.pins). The script checks SHA256,
 # caches the tarballs under third_party/cache, and is a no-op once this build dir has the pin.
@@ -196,6 +213,10 @@ test('unicode', executable('unicode_test', 'tests/unicode_test.cpp',
 test('search', executable('search_test', 'tests/search_test.cpp',
   include_directories : inc, link_with : [vterm_lib, effects_lib], dependencies : [gv_dep, pangocairo_dep]),
   timeout : 60, env : test_env)
+test('perf', executable('perf_test', 'tests/perf_test.cpp',
+  include_directories : inc, link_with : [vterm_lib, effects_lib, gl_lib],
+  dependencies : [gv_dep, pangocairo_dep, epoxy_dep, threads_dep]),
+  timeout : 90, env : test_env)
 # GTK-level fixes; AddressSanitizer makes a use-after-free fail loudly. Skips without $DISPLAY.
 view_test_exe = executable('view_test', 'tests/view_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
