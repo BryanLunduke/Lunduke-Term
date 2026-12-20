@@ -50,6 +50,9 @@ public:
     int queuedForTest() const;
     int backendAttemptsForTest() const { return backendAttempts_; }
     bool backendLoadedForTest() const;
+    // Tests: pretend snd_pcm_open failed so backoff can be checked without a sound card.
+    void setForceOpenFailForTest(bool fail);
+    void setRetryBackoffMsForTest(int ms);  // 0: the default exponential schedule
 
 private:
     RetroAudio();
@@ -65,7 +68,13 @@ private:
     bool silentTest_ = false;
     bool backendTried_ = false;
     bool backendOk_ = false;
+    bool forceOpenFail_ = false;
     int backendAttempts_ = 0;
+    int backoffMs_ = 2000;
+    int backoffOverrideMs_ = 0;
+    int64_t nextRetryUs_ = 0;
+    void noteOpenFailure();
+    void resetBackoff();
     struct Impl;
     Impl* impl_ = nullptr;
 };

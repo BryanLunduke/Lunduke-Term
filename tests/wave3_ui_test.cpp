@@ -219,6 +219,119 @@ int main(int argc, char** argv) {
         pump(300);
         CHECK(v && !v->glAreaLive());
         CHECK(v && waitFor([&] { return !v->frameClockActive(); }, 1500));
+        if (v) {
+            v->setWindowActive(true);
+            const long ticks0 = v->stats().ticks;
+            pump(1000);
+            std::printf("modern focused idle: clock %d ticks %ld -> %ld\n", v->frameClockActive() ? 1 : 0, ticks0,
+                        v->stats().ticks);
+            CHECK(!v->frameClockActive());
+            CHECK(v->stats().ticks == ticks0);
+            CHECK(!v->effectsOn());
+        }
+        w.hide();
+    }
+
+    {
+        ViewOptions o;
+        o.profile = "plain";
+        o.crtAnimation = false;
+        o.cursorBlink = false;
+        o.command = {"/bin/sh", "-c", "exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(300);
+        CHECK(v && waitFor([&] { return !v->frameClockActive(); }, 1500));
+        if (v) {
+            const long ticks0 = v->stats().ticks;
+            pump(1200);
+            CHECK(!v->visibleBlinkCells());
+            CHECK(!v->frameClockActive());
+            CHECK(v->stats().ticks == ticks0);
+        }
+        w.hide();
+    }
+    {
+        ViewOptions o;
+        o.profile = "plain";
+        o.crtAnimation = false;
+        o.cursorBlink = false;
+        o.command = {"/bin/sh", "-c", "printf '\\033[5mBLINK\\033[0m\\n'; exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        CHECK(v && waitFor([&] { return v->visibleBlinkCells(); }, 2000));
+        bool sawOff = false, sawOn = false;
+        if (v) {
+            CHECK(waitFor([&] {
+                      if (v->textBlinkOff()) sawOff = true;
+                      else sawOn = true;
+                      return sawOff && sawOn;
+                  },
+                  2500));
+            CHECK(sawOff && sawOn);
+            std::printf("SGR 5 cairo blink: off %d on %d\n", sawOff ? 1 : 0, sawOn ? 1 : 0);
+        }
+        w.hide();
+    }
+    {
+        ViewOptions o;
+        o.profile = "amber";
+        o.crtAnimation = false;
+        o.effectsQuality = EffectsQuality::Static;
+        o.cursorBlink = false;
+        o.command = {"/bin/sh", "-c", "printf '\\033[5mBLINK\\033[0m\\n'; exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(400);
+        CHECK(v && waitFor([&] { return v->visibleBlinkCells(); }, 5000));
+        bool sawOff = false, sawOn = false;
+        if (v) {
+            CHECK(waitFor([&] {
+                      if (v->textBlinkOff()) sawOff = true;
+                      else sawOn = true;
+                      return sawOff && sawOn;
+                  },
+                  3000));
+            CHECK(sawOff && sawOn);
+            std::printf("SGR 5 gpu/amber blink: off %d on %d gl %d\n", sawOff ? 1 : 0, sawOn ? 1 : 0,
+                        v->glAreaLive() ? 1 : 0);
+        }
+        w.hide();
+    }
+    {
+        ViewOptions o;
+        o.profile = "amber";
+        o.crtAnimation = false;
+        o.effectsQuality = EffectsQuality::Static;
+        o.command = {"/bin/sh", "-c", "exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(400);
+        CHECK(v);
+        if (v && v->glAreaLive()) {
+            v->setEffects(false);
+            pump(80);
+            CHECK(v->glAreaLive());  // reused, not destroyed, so llvmpipe RSS stays flat
+            CHECK(!v->effectsOn());
+            v->setEffects(true);
+            pump(80);
+            CHECK(v->glAreaLive());
+            v->setProfile("plain");
+            pump(80);
+            CHECK(!v->glAreaLive());  // plain stays GL-free
+        }
         w.hide();
     }
 

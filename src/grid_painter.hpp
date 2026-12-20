@@ -32,7 +32,7 @@ public:
     // M0 reference renderer: one Pango layout per cell, straight onto an already cleared
     // surface. Slow (~50 ms per 1280x800 screen); kept for the golden frames and as the
     // reference the glyph cache is tested against.
-    void paint(cairo_t* cr, const Grid& g, int originX, int originY, Color8 cursorColor) const;
+    void paint(cairo_t* cr, const Grid& g, int originX, int originY, Color8 cursorColor, bool hideBlink = false) const;
 
     // M1 renderer: glyphs are rasterised once into A8 masks (key: text, bold, italic,
     // width). Underlines, strike and overline are stroked afterwards so SGR 58 can color
@@ -40,7 +40,7 @@ public:
     // repainted (rows == nullptr: all). Each painted row band is first cleared to `clear`
     // across the whole surface width so margins stay clean.
     void paintRows(cairo_t* cr, const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear,
-                   const std::vector<char>* rows, int surfaceWidth);
+                   const std::vector<char>* rows, int surfaceWidth, bool hideBlink = false);
     size_t cachedGlyphs() const { return cache_.size(); }
     size_t cachedGlyphBytes() const;  // A8 masks + ARGB32 colour glyphs (stride x height), M4 item 4
     void clearCache();

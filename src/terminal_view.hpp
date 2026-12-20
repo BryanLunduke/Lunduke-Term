@@ -298,6 +298,11 @@ public:
     static constexpr unsigned kHangupGraceMs = 2000;
     static void reapInBackground(pid_t pid, unsigned killAfterMs);
     static int pendingReaps();  // hung-up children not reaped yet (tests)
+    // Last window / process exit: SIGKILL any child that ignored SIGHUP and reap it
+    // before the terminal process returns, so it is not left under PID 1.
+    static void finishPendingReaps(unsigned timeoutMs = 500);
+    bool textBlinkOff() const { return textBlinkOff_; }
+    bool visibleBlinkCells() const { return visibleBlink_; }
 
 protected:
     void on_size_allocate(Gtk::Allocation& a) override;
@@ -343,6 +348,8 @@ private:
     void onBell();
     void onSyncHold(bool held);  // DEC 2026: hold presentation, with a 1 s timeout
     void updateBlink();
+    void updateTextBlink();
+    bool animationsEnabled() const;
     void sendKeyInput();       // common handling for anything typed
     void ensureWriteWatch();
     bool onPtyIo(Glib::IOCondition cond);
@@ -412,6 +419,7 @@ private:
     void releaseGlArea();
     void wireDrawWidget(Gtk::Widget& w);
     bool wantsGlArea() const;
+    bool keepsGlArea() const;  // hide, don't destroy, across Ctrl+Shift+E on a GL profile
     void onDrop(const std::vector<std::string>& uris, const std::string& text);
     Mode mode_ = Mode::Plain;
     bool effectsOn_ = false;
@@ -489,12 +497,14 @@ private:
     std::string hoverUri_;
     std::string contextUri_;
     int contextRow_ = -1, contextCol_ = -1;
-    sigc::connection writeWatch_, bellTimer_, blink_, syncTimer_;
+    sigc::connection writeWatch_, bellTimer_, blink_, textBlink_, syncTimer_;
     bool syncHold_ = false;  // synchronized output (DEC 2026) is open
     double lastBellMs_ = -1e9;
     bool bellFlash_ = false;
     bool inverseShown_ = false;  // margins currently painted for reverse video
     bool blinkOff_ = false;
+    bool textBlinkOff_ = false;
+    bool visibleBlink_ = false;
     long imCommits_ = 0;
     std::unordered_set<guint> heldKeys_;  // hardware keycodes currently down (repeat / release)
     sigc::connection freeHidden_;  // review item 3

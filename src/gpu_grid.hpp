@@ -35,7 +35,7 @@ public:
     void invalidateAtlas();
 
     // Draws `g` into the scene texture. origin is the grid origin in device pixels.
-    void paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear);
+    void paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink = false);
 
     unsigned sceneTexture() const { return texScene_; }
     unsigned sceneFbo() const { return fboScene_; }

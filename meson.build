@@ -258,3 +258,6 @@ wave3_ui_exe = executable('wave3_ui_test', 'tests/wave3_ui_test.cpp', gui_srcs,
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep,
                   meson.get_compiler('cpp').find_library('dl')])
 test('wave3-ui', wave3_ui_exe, env : view_env, timeout : 120, is_parallel : false)
+# Last-window close reaps SIGHUP-ignoring children; -e/--command propagate the child status.
+test('hangup-exit', find_program('sh'), args : [files('tests/hangup_exit_test.sh'), lterm_exe],
+  env : view_env, timeout : 60, is_parallel : false)

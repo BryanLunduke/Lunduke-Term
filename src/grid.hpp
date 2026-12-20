@@ -174,7 +174,7 @@ struct Cell {
     Color8 underlineColor{};      // SGR 58, when underlineColored
     bool strikethrough = false;   // SGR 9
     bool overline = false;        // SGR 53
-    bool blink = false;           // SGR 5; stored, not animated
+    bool blink = false;           // SGR 5; painted blinking while any visible cell has it
     bool conceal = false;        // SGR 8; text is kept for copy, not drawn
     int width = 1;     // 2 for wide characters; the following cell has width 0
     bool selected = false;  // painted with fg/bg swapped
