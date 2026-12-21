@@ -48,6 +48,12 @@ public:
     size_t atlasGlyphs() const { return atlas_.size(); }
     int atlasWidth() const { return atlasW_; }
     int atlasHeight() const { return atlasH_; }
+    unsigned atlasTexture() const { return texAtlas_; }
+    unsigned colorAtlasTexture() const { return texAtlasColor_; }
+    bool atlasIsR8() const { return true; }
+    // Shift the scene by `rows` cell rows (positive: content moves up). Uses a scratch
+    // texture so overlapping blits stay defined. Returns false if the scene is missing.
+    bool scrollScene(int rows, int originY, int cellH, Color8 clear);
     // Pack a glyph of size w x h; returns false if the atlas cannot grow further. Tests.
     bool packForTest(int w, int h, AtlasEntry& out);
     static long programsCompiled();
@@ -84,6 +90,7 @@ private:
     bool ensureAtlas(int needW, int needH);
     AtlasEntry* glyphEntry(const Cell& cell);
     void uploadAtlasRect(int x, int y, int w, int h, bool colour, const uint8_t* px, int stride);
+    void allocAtlasTextures(int w, int h);
     void flush(const std::vector<Instance>& inst);
     void pushSolid(std::vector<Instance>& out, float x, float y, float w, float h, Color8 c, float a = 1.f);
     void drawDecorations(std::vector<Instance>& out, const Cell& cell, int x, int y, int gw, int gh, Color8 tint);
@@ -96,8 +103,9 @@ private:
     std::string error_;
     GridPainter* painter_ = nullptr;
     unsigned prog_ = 0, vao_ = 0, vboQuad_ = 0, vboInst_ = 0;
-    unsigned texAtlas_ = 0, texScene_ = 0, fboScene_ = 0;
-    int locView_ = -1, locAtlas_ = -1;
+    unsigned texAtlas_ = 0, texAtlasColor_ = 0, texScene_ = 0, fboScene_ = 0;
+    unsigned texScroll_ = 0, fboScroll_ = 0;
+    int locView_ = -1, locAtlas_ = -1, locAtlasColor_ = -1;
     int w_ = 0, h_ = 0;
     int atlasW_ = 0, atlasH_ = 0;
     int shelfX_ = 0, shelfY_ = 0, shelfH_ = 0;

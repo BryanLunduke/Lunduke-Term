@@ -29,7 +29,7 @@ int main() {
     CHECK(g.rows == 5 && g.cols == 20);
     CHECK(g.at(0, 0).text == "h");
     CHECK(g.at(1, 0).fg.r > 150 && g.at(1, 0).fg.g < 100);  // ANSI red
-    CHECK(g.at(1, 4).bold);
+    CHECK(g.at(1, 4).bold());
     CHECK(g.at(1, 4).bg.b > 100);                            // blue background
     CHECK(g.cursorRow == 1 && g.cursorCol == 8);
 

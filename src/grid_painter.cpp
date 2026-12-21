@@ -138,25 +138,25 @@ static cairo_surface_t* prescaleGlyph(cairo_surface_t* src, double sx, double sy
 // Lines the glyph mask does not carry: faint is a tint, the rest are stroked so a colored
 // underline (SGR 58) can differ from the text.
 static void drawDecorations(cairo_t* cr, const Cell& cell, int x, int y, int w, int h, int scale, Color8 textColor) {
-    const bool ul = cell.underline != Underline::None;
-    if (!ul && !cell.strikethrough && !cell.overline) return;
+    const bool ul = cell.underline() != Underline::None;
+    if (!ul && !cell.strikethrough() && !cell.overline()) return;
     const int t = std::max(scale, std::max(1, h / 14));
     auto bar = [&](int yy, int hh, Color8 c) {
         setColor(cr, c);
         cairo_rectangle(cr, x, yy, w, std::max(1, hh));
         cairo_fill(cr);
     };
-    if (cell.overline) bar(y, t, textColor);
-    if (cell.strikethrough) bar(y + h / 2 - t / 2, t, textColor);
+    if (cell.overline()) bar(y, t, textColor);
+    if (cell.strikethrough()) bar(y + h / 2 - t / 2, t, textColor);
     if (!ul) return;
-    const Color8 c = cell.underlineColored ? cell.underlineColor : textColor;
+    const Color8 c = cell.underlineColored() ? cell.underlineColor : textColor;
     const int base = y + h - 2 * t;
-    if (cell.underline == Underline::Double) {
+    if (cell.underline() == Underline::Double) {
         bar(base - t - std::max(1, t / 2), t, c);
         bar(base, t, c);
         return;
     }
-    if (cell.underline == Underline::Curly) {
+    if (cell.underline() == Underline::Curly) {
         setColor(cr, c);
         cairo_set_line_width(cr, std::max(1.0, t * 0.8));
         cairo_new_path(cr);
@@ -171,10 +171,10 @@ static void drawDecorations(cairo_t* cr, const Cell& cell, int x, int y, int w, 
         cairo_stroke(cr);
         return;
     }
-    if (cell.underline == Underline::Dotted || cell.underline == Underline::Dashed) {
+    if (cell.underline() == Underline::Dotted || cell.underline() == Underline::Dashed) {
         setColor(cr, c);
         cairo_set_line_width(cr, t);
-        const double dash[2] = {cell.underline == Underline::Dotted ? static_cast<double>(t) : static_cast<double>(3 * t),
+        const double dash[2] = {cell.underline() == Underline::Dotted ? static_cast<double>(t) : static_cast<double>(3 * t),
                                 static_cast<double>(2 * t)};
         cairo_set_dash(cr, dash, 2, 0);
         cairo_move_to(cr, x, base + t / 2.0);
@@ -212,12 +212,12 @@ void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 curso
                 cairo_rectangle(cr, ox + c * cellW_, y, cellW_ * (cell.width == 2 ? 2 : 1), cellH_);
                 cairo_fill(cr);
             }
-            const Color8 tint = cell.faint ? dimmed(isCursor ? cell.bg : cell.fg) : (isCursor ? cell.bg : cell.fg);
+            const Color8 tint = cell.faint() ? dimmed(isCursor ? cell.bg : cell.fg) : (isCursor ? cell.bg : cell.fg);
             const int gw = cellW_ * (cell.width == 2 ? 2 : 1);
-            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
-                pango_layout_set_font_description(layout, cell.bold ? bold_ : font_);
+            if (!(cell.conceal() || (hideBlink && cell.blink()) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+                pango_layout_set_font_description(layout, cell.bold() ? bold_ : font_);
                 PangoAttrList* attrs = nullptr;
-                if (cell.italic) {
+                if (cell.italic()) {
                     attrs = pango_attr_list_new();
                     pango_attr_list_insert(attrs, pango_attr_style_new(PANGO_STYLE_ITALIC));
                 }
@@ -238,7 +238,7 @@ void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 curso
                     cairo_restore(cr);
                 }
             }
-            if (cell.width != 0 && !(hideBlink && cell.blink))
+            if (cell.width != 0 && !(hideBlink && cell.blink()))
                 drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
         }
     }
@@ -246,7 +246,7 @@ void GridPainter::paint(cairo_t* cr, const Grid& g, int ox, int oy, Color8 curso
 }
 
 cairo_surface_t* GridPainter::glyph(const Cell& cell) {
-    GlyphKey key{cell.text, static_cast<uint8_t>((cell.bold ? 1 : 0) | (cell.italic ? 2 : 0)),
+    GlyphKey key{cell.text, static_cast<uint8_t>((cell.bold() ? 1 : 0) | (cell.italic() ? 2 : 0)),
                  static_cast<uint8_t>(cell.width == 2 ? 2 : 1)};
     auto it = cache_.find(key);
     if (it != cache_.end()) return it->second;
@@ -258,9 +258,9 @@ cairo_surface_t* GridPainter::glyph(const Cell& cell) {
     cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, natH_);
     cairo_t* cr = cairo_create(s);
     PangoLayout* layout = glyphLayout_;
-    pango_layout_set_font_description(layout, cell.bold ? bold_ : font_);
+    pango_layout_set_font_description(layout, cell.bold() ? bold_ : font_);
     PangoAttrList* attrs = nullptr;
-    if (cell.italic) {
+    if (cell.italic()) {
         attrs = pango_attr_list_new();
         pango_attr_list_insert(attrs, pango_attr_style_new(PANGO_STYLE_ITALIC));
     }
@@ -341,15 +341,15 @@ void GridPainter::paintRows(cairo_t* cr, const Grid& g, int ox, int oy, Color8 c
                 cairo_rectangle(cr, ox + c * cellW_, y, cellW_ * (cell.width == 2 ? 2 : 1), cellH_);
                 cairo_fill(cr);
             }
-            const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
+            const Color8 tint = cell.faint() ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
             const int gw = cellW_ * (cell.width == 2 ? 2 : 1);
-            if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+            if (!(cell.conceal() || (hideBlink && cell.blink()) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
                 cairo_surface_t* m = glyph(cell);
                 const bool colour = cairo_image_surface_get_format(m) == CAIRO_FORMAT_ARGB32;
                 if (!colour) setColor(cr, tint);
                 paintMask(cr, m, colour, ox + c * cellW_ + blitOriginX_, y);
             }
-            if (cell.width != 0 && !(hideBlink && cell.blink))
+            if (cell.width != 0 && !(hideBlink && cell.blink()))
                 drawDecorations(cr, cell, ox + c * cellW_, y, gw, cellH_, scale_, tint);
             if (isCursor && !solid) {
                 const int w = cellW_ * (cell.width == 2 ? 2 : 1);

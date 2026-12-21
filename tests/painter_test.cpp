@@ -337,7 +337,7 @@ int main() {
         blinkGrid.resize(1, 8);
         blinkGrid.cursorVisible = false;
         blinkGrid.at(0, 0).text = "B";
-        blinkGrid.at(0, 0).blink = true;
+        blinkGrid.at(0, 0).setBlink(true);
         blinkGrid.at(0, 0).fg = Color8{220, 220, 220};
         cairo_surface_t* vis = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8 * painter.cellWidth(), painter.cellHeight());
         cairo_surface_t* hid = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8 * painter.cellWidth(), painter.cellHeight());

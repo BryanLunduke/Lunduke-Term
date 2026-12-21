@@ -159,7 +159,7 @@ int main() {
             Grid blinkGrid = grid;
             blinkGrid.cursorVisible = false;
             blinkGrid.at(0, 0).text = "B";
-            blinkGrid.at(0, 0).blink = true;
+            blinkGrid.at(0, 0).setBlink(true);
             gpu.paint(blinkGrid, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, false);
             std::vector<uint8_t> visPx(static_cast<size_t>(W) * H * 4), hidPx(static_cast<size_t>(W) * H * 4);
             glBindFramebuffer(GL_FRAMEBUFFER, gpu.sceneFbo());

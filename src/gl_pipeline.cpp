@@ -100,6 +100,7 @@ void GlPipeline::setParams(const EffectParams& params) {
     w_ = h_ = 0;  // the next resize() allocates for the new parameters (burn-in size, bezel)
     haveBurn_ = false;
     haveSource_ = false;
+    dynFull_ = true;
 }
 
 void GlPipeline::release() {
@@ -270,14 +271,18 @@ void GlPipeline::resize(int width, int height) {
     texDownPlain_ = makeTex(hw_, hh_, kSizedFmt, true, false);  // downsample, kept so a later band can update it
     texDown_ = makeTex(hw_, hh_, kSizedFmt, true, false);       // bloom result
     texBloomB_ = makeTex(hw_, hh_, kSizedFmt, true, false);
-    for (int i = 0; i < 2; ++i) texBurn_[i] = makeTex(bw_, bh_, kSizedFmt, true, false);
+    if (p_.burnIn > 0) {
+        for (int i = 0; i < 2; ++i) texBurn_[i] = makeTex(bw_, bh_, kSizedFmt, true, false);
+    }
     texStatic_ = makeTex(w_, h_, kSizedFmt, true, false);
     // texOut_/fboOut_ (RGBA8, w x h) are only read back by renderToMemory() (headless tests and
     // benchmarks); the window renders to the GtkGLArea framebuffer, so they are made on first use.
     fboDownPlain_ = makeFbo(texDownPlain_);
     fboDown_ = makeFbo(texDown_);
     fboBloomB_ = makeFbo(texBloomB_);
-    for (int i = 0; i < 2; ++i) fboBurn_[i] = makeFbo(texBurn_[i]);
+    if (p_.burnIn > 0) {
+        for (int i = 0; i < 2; ++i) fboBurn_[i] = makeFbo(texBurn_[i]);
+    }
     fboStatic_ = makeFbo(texStatic_);
     haveBurn_ = false;
     haveSource_ = false;
@@ -330,6 +335,43 @@ static void bindTex(GLint loc, int unit, GLuint tex) {
     glUniform1i(loc, unit);
 }
 
+int GlPipeline::paddedBand(int rowBegin, int rowEnd, int& sy0, int& sy1) const {
+    const float maxD = 0.5f * d_.curvature;
+    const float maxShiftV = 0.5f * (1.0f + maxD) * maxD * std::max(0.0f, 1.0f - 2.0f * geom_.iy);
+    int pad = static_cast<int>(std::ceil(maxShiftV * static_cast<float>(h_))) + 3;
+    const int R = std::min(64, p_.bloomRadiusHalfRes);
+    if (p_.bloom > 0) pad += 2 * R + 2;
+    const float shiftPx = rgbShiftPx(p_);
+    if (shiftPx != 0.0f) pad += static_cast<int>(std::ceil(std::fabs(shiftPx))) + 2;
+    sy0 = std::max(0, rowBegin - pad);
+    sy1 = std::min(h_, rowEnd + pad);
+    return pad;
+}
+
+void GlPipeline::ensureBurn() {
+    if (p_.burnIn <= 0 || !ok_ || w_ <= 0) return;
+    if (texBurn_[0] && texBurn_[1] && fboBurn_[0] && fboBurn_[1]) return;
+    bw_ = p_.burnInHalfRes ? hw_ : w_;
+    bh_ = p_.burnInHalfRes ? hh_ : h_;
+    for (int i = 0; i < 2; ++i) {
+        if (!texBurn_[i]) texBurn_[i] = makeTex(bw_, bh_, kSizedFmt, true, false);
+        if (!fboBurn_[i]) fboBurn_[i] = makeFbo(texBurn_[i]);
+    }
+    haveBurn_ = false;
+}
+
+void GlPipeline::releaseBurn() {
+    for (int i = 0; i < 2; ++i) {
+        if (fboBurn_[i]) {
+            glDeleteFramebuffers(1, &fboBurn_[i]);
+            --liveFbo_;
+            fboBurn_[i] = 0;
+        }
+        if (texBurn_[i]) deleteTex(&texBurn_[i]);
+    }
+    haveBurn_ = false;
+}
+
 void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, float timeMs, int rowBegin,
                               int rowEnd) {
     if (!ok_ || !texSrc_) return;
@@ -348,15 +390,11 @@ void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, f
         const int R = std::min(64, p_.bloomRadiusHalfRes);
         vy0 = std::max(0, hy0 - R);
         vy1 = std::min(hh_, hy1 + R);
-        const float maxD = 0.5f * d_.curvature;
-        const float maxShiftV = 0.5f * (1.0f + maxD) * maxD * std::max(0.0f, 1.0f - 2.0f * geom_.iy);
-        int pad = static_cast<int>(std::ceil(maxShiftV * static_cast<float>(h_))) + 3;
-        if (p_.bloom > 0) pad += 2 * R + 2;
-        const float shiftPx = rgbShiftPx(p_);
-        if (shiftPx != 0.0f) pad += static_cast<int>(std::ceil(std::fabs(shiftPx))) + 2;
-        sy0 = std::max(0, rowBegin - pad);
-        sy1 = std::min(h_, rowEnd + pad);
+        paddedBand(rowBegin, rowEnd, sy0, sy1);
     }
+    dynFull_ = full;
+    dynY0_ = full ? 0 : sy0;
+    dynY1_ = full ? h_ : sy1;
     auto band = [](int y0, int y1) {
         if (y1 <= y0) return;
         glEnable(GL_SCISSOR_TEST);
@@ -388,6 +426,7 @@ void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, f
     }
     glDisable(GL_SCISSOR_TEST);
     if (p_.burnIn > 0) {
+        ensureBurn();
         if (!haveBurn_) {
             for (int i = 0; i < 2; ++i) {
                 glBindFramebuffer(GL_FRAMEBUFFER, fboBurn_[i]);
@@ -496,7 +535,7 @@ void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {
     const GLuint p = progDyn_;
     glUseProgram(p);
     bindTex(loc_.dyn.staticTex, 0, texStatic_);
-    bindTex(loc_.dyn.burnTex, 1, texBurn_[burnCur_]);
+    bindTex(loc_.dyn.burnTex, 1, (p_.burnIn > 0 && texBurn_[burnCur_]) ? texBurn_[burnCur_] : texStatic_);
     bindTex(loc_.dyn.noiseTex, 2, texNoise_);
     auto u1 = [](GLint l, float v) { glUniform1f(l, v); };
     glUniform2f(loc_.dyn.size, static_cast<float>(w_), static_cast<float>(h_));
@@ -528,7 +567,18 @@ void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {
     glUniform2f(loc_.dyn.inset, geom_.ix, geom_.iy);
     glUniform1i(loc_.dyn.useFrame, p_.frame ? 1 : 0);
     bindTex(loc_.dyn.frameTex, 3, p_.frame ? texFrame_ : texStatic_);
+    // Scissor the dynamic pass to the padded dirty band when the tube is not running a
+    // full-screen animation (scanline sweep, flicker, screensaver-style ticks).
+    const bool fullScreenAnim = p_.animated();
+    if (!dynFull_ && !fullScreenAnim && dynY1_ > dynY0_) {
+        glEnable(GL_SCISSOR_TEST);
+        if (flipY) glScissor(0, h_ - dynY1_, w_, dynY1_ - dynY0_);
+        else glScissor(0, dynY0_, w_, dynY1_ - dynY0_);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
     drawTo(fbo, w_, h_, p);
+    glDisable(GL_SCISSOR_TEST);
 }
 
 void GlPipeline::renderToViewport(float timeMs, unsigned fbo, bool flipY, int viewW, int viewH) {

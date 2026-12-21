@@ -59,7 +59,7 @@ void fillSyntheticGrid(Grid& g, int scroll) {
                 Cell& c = g.at(row, col++);
                 c.text = std::string(1, ch);
                 c.fg = span.second;
-                c.bold = l.bold;
+                c.setBold(l.bold);
             }
         }
     }

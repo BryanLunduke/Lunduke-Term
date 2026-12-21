@@ -365,6 +365,7 @@ private:
     static constexpr int64_t kPtySliceUs = 10000;  // review item 1: at most ~10 ms per slice
     static constexpr int kFloodFps = 10;  // PR #6 review N1: effects frames per s while flooding
     double lastSliceCutMs_ = -1e9;
+    double lastFloodPaintMs_ = -1e9;
     bool onDraw(const Cairo::RefPtr<Cairo::Context>& cr);
     bool onGlRender(const Glib::RefPtr<Gdk::GLContext>& ctx);
     void onGlRealize();
@@ -378,7 +379,10 @@ private:
     void onScaleChanged();     // notify::scale-factor
     void applyScale();
     void allocateSurfaces();
+    void ensureSrcSurface();  // Cairo source: plain/CPU always, GL only for Cairo-to-GL fallback
     void syncCpuOutput();     // out_ exists only while the C++ renderer is selected
+    bool shiftCairoSurface(int rows);
+    int pendingGpuScroll_ = 0;
     bool updateContent();      // grid -> source image, changed rows only; true if anything changed
     void requestFrame(bool interactive = false);  // capped content frame; interactive bypasses the CRT 30 fps cap
     void onFrameTimer();
