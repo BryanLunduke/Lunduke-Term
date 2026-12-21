@@ -304,6 +304,7 @@ bool GpuGridRenderer::ensureAtlas(int needW, int needH) {
         return true;
     }
     if (atlasW_ < 4096) {
+        const int oldW = atlasW_, oldH = atlasH_;
         const int nw = atlasW_ * 2, nh = atlasH_ * 2;
         GLuint neuR = 0, neuC = 0;
         glGenTextures(1, &neuR);
@@ -336,10 +337,26 @@ bool GpuGridRenderer::ensureAtlas(int needW, int needH) {
         texAtlasColor_ = neuC;
         atlasW_ = nw;
         atlasH_ = nh;
+        // Glyphs already queued this paint still carry UVs against the old size.
+        rescaleQueuedGlyphUVs(oldW, oldH);
         return ensureAtlas(needW, needH);
     }
     invalidateAtlas();
+    atlasResetDuringPaint_ = true;
     return needW + 1 <= atlasW_ && needH + 1 <= atlasH_;
+}
+
+void GpuGridRenderer::rescaleQueuedGlyphUVs(int oldW, int oldH) {
+    if (glyphs_.empty() || oldW <= 0 || oldH <= 0 || atlasW_ <= 0 || atlasH_ <= 0) return;
+    if (oldW == atlasW_ && oldH == atlasH_) return;
+    const float sx = static_cast<float>(oldW) / static_cast<float>(atlasW_);
+    const float sy = static_cast<float>(oldH) / static_cast<float>(atlasH_);
+    for (Instance& i : glyphs_) {
+        i.u0 *= sx;
+        i.v0 *= sy;
+        i.u1 *= sx;
+        i.v1 *= sy;
+    }
 }
 
 bool GpuGridRenderer::packForTest(int w, int h, AtlasEntry& out) {
@@ -534,6 +551,7 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
     solids_.clear();
     glyphs_.clear();
     rowsPainted_ = 0;
+    atlasResetDuringPaint_ = false;
 
     bool full = rows == nullptr;
     if (!full) {
@@ -547,37 +565,51 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
         full = dirty >= g.rows;
     }
 
-    if (full) {
-        glDisable(GL_SCISSOR_TEST);
-        glClear(GL_COLOR_BUFFER_BIT);
-        for (int r = 0; r < g.rows; ++r) {
-            emitRow(g, r, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
-            ++rowsPainted_;
-        }
-    } else {
-        glEnable(GL_SCISSOR_TEST);
-        int r = 0;
-        while (r < g.rows) {
-            if (r >= static_cast<int>(rows->size()) || !(*rows)[static_cast<size_t>(r)]) {
-                ++r;
-                continue;
-            }
-            int r1 = r + 1;
-            while (r1 < g.rows && r1 < static_cast<int>(rows->size()) && (*rows)[static_cast<size_t>(r1)]) ++r1;
-            const int y0 = std::max(0, originY + r * cellH);
-            const int y1 = std::min(h_, originY + r1 * cellH);
-            if (y1 > y0) {
-                // Pixel y=0 is stored at framebuffer y=0 (same convention as the vertex shader).
-                glScissor(0, y0, w_, y1 - y0);
-                glClear(GL_COLOR_BUFFER_BIT);
-            }
-            for (int rr = r; rr < r1; ++rr) {
-                emitRow(g, rr, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
+    auto emitPass = [&](bool paintFull) {
+        solids_.clear();
+        glyphs_.clear();
+        rowsPainted_ = 0;
+        if (paintFull) {
+            glDisable(GL_SCISSOR_TEST);
+            glClear(GL_COLOR_BUFFER_BIT);
+            for (int r = 0; r < g.rows; ++r) {
+                emitRow(g, r, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
                 ++rowsPainted_;
             }
-            r = r1;
+        } else {
+            glEnable(GL_SCISSOR_TEST);
+            int r = 0;
+            while (r < g.rows) {
+                if (r >= static_cast<int>(rows->size()) || !(*rows)[static_cast<size_t>(r)]) {
+                    ++r;
+                    continue;
+                }
+                int r1 = r + 1;
+                while (r1 < g.rows && r1 < static_cast<int>(rows->size()) && (*rows)[static_cast<size_t>(r1)]) ++r1;
+                const int y0 = std::max(0, originY + r * cellH);
+                const int y1 = std::min(h_, originY + r1 * cellH);
+                if (y1 > y0) {
+                    // Pixel y=0 is stored at framebuffer y=0 (same convention as the vertex shader).
+                    glScissor(0, y0, w_, y1 - y0);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                }
+                for (int rr = r; rr < r1; ++rr) {
+                    emitRow(g, rr, originX, originY, cellW, cellH, blitX, cursorColor, clear, hideBlink);
+                    ++rowsPainted_;
+                }
+                r = r1;
+            }
+            glDisable(GL_SCISSOR_TEST);
         }
-        glDisable(GL_SCISSOR_TEST);
+    };
+
+    emitPass(full);
+    if (atlasResetDuringPaint_) {
+        // The 4096 atlas filled mid-pass and was wiped. Re-pack and re-emit so
+        // queued UVs match the rebuilt atlas; growth itself only needs UV rescale.
+        atlasResetDuringPaint_ = false;
+        emitPass(full);
+        atlasResetDuringPaint_ = false;
     }
 
     glEnable(GL_BLEND);
@@ -596,7 +628,7 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }
 
-bool GpuGridRenderer::scrollScene(int rows, int originY, int cellH, Color8 clear) {
+bool GpuGridRenderer::scrollScene(int rows, int originY, int cellH, Color8 clear, int gridH) {
     if (!ok_ || !texScene_ || !fboScene_ || rows == 0 || cellH <= 0) return false;
     const int dy = rows * cellH;
     if (std::abs(dy) >= h_) return false;
@@ -620,8 +652,15 @@ bool GpuGridRenderer::scrollScene(int rows, int originY, int cellH, Color8 clear
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
     glViewport(0, 0, w_, h_);
     glClearColor(clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, 1.f);
+    // Match Cairo shiftCairoSurface: only the grid band moves. Using h_ as the
+    // bottom mixed the leftover margin into the blit and smeared HiDPI rows.
     const int gridTop = std::max(0, originY);
-    const int gridBot = h_;  // shift through the bottom; newly exposed rows are repainted
+    const int bandH = gridH > 0 ? gridH : std::max(0, h_ - gridTop);
+    const int gridBot = std::min(h_, gridTop + bandH);
+    if (gridBot <= gridTop || std::abs(dy) >= (gridBot - gridTop)) {
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+        return false;
+    }
     if (dy > 0) {
         const int srcY0 = gridTop + dy;
         const int srcY1 = gridBot;

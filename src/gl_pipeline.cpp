@@ -569,7 +569,11 @@ void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {
     bindTex(loc_.dyn.frameTex, 3, p_.frame ? texFrame_ : texStatic_);
     // Scissor the dynamic pass to the padded dirty band when the tube is not running a
     // full-screen animation (scanline sweep, flicker, screensaver-style ticks).
-    const bool fullScreenAnim = p_.animated();
+    // Burn-in decay is a full-frame combine: ibm-3278 has no other animation, so a
+    // scissor left on the last dirty band would freeze ghosts on every other row.
+    // Keep the full pass while burn-in is enabled so the settle tick still clears
+    // every row; idle wake-ups stop once burnInFadeMs has elapsed.
+    const bool fullScreenAnim = p_.animated() || p_.burnIn > 0.0f;
     if (!dynFull_ && !fullScreenAnim && dynY1_ > dynY0_) {
         glEnable(GL_SCISSOR_TEST);
         if (flipY) glScissor(0, h_ - dynY1_, w_, dynY1_ - dynY0_);

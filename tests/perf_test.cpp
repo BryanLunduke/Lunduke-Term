@@ -6,6 +6,7 @@
 #include "gpu_grid.hpp"
 #include "grid.hpp"
 #include "grid_painter.hpp"
+#include "profiles.hpp"
 #include "search.hpp"
 #include "vterm_session.hpp"
 
@@ -261,6 +262,25 @@ int main() {
         CHECK(viewportShiftRows(before, after) == 1);
         Grid same = before;
         CHECK(viewportShiftRows(before, same) == 0);
+        Grid blankA, blankB;
+        blankA.resize(6, 8);
+        blankB.resize(6, 8);
+        CHECK(viewportShiftRows(blankA, blankB) == 0);
+        Grid sameGlyphA, sameGlyphB;
+        sameGlyphA.resize(5, 4);
+        sameGlyphB.resize(5, 4);
+        for (int r = 0; r < 5; ++r)
+            for (int c = 0; c < 4; ++c) {
+                sameGlyphA.at(r, c).text = "X";
+                sameGlyphB.at(r, c).text = "X";
+            }
+        CHECK(viewportShiftRows(sameGlyphA, sameGlyphB) == 0);
+        Grid blankThenType, typedTop;
+        blankThenType.resize(6, 8);
+        typedTop.resize(6, 8);
+        typedTop.at(0, 0).text = "T";
+        CHECK(viewportShiftRows(blankThenType, typedTop) == 0);
+        std::printf("viewportShiftRows: identical viewport is not a scroll\n");
     }
 
     {
@@ -292,7 +312,7 @@ int main() {
             for (int c = 0; c < 20; ++c) scrolled.at(5, c) = Cell{};
             scrolled.at(5, 0).text = "Z";
             scrolled.cursorRow = 5;
-            CHECK(gpu.scrollScene(1, 4, painter.cellHeight(), Color8{0, 0, 0}));
+            CHECK(gpu.scrollScene(1, 4, painter.cellHeight(), Color8{0, 0, 0}, 6 * painter.cellHeight()));
             std::vector<char> dirty(6, 0);
             dirty[4] = dirty[5] = 1;  // old/new cursor rows after a 1-row shift, plus exposed row
             gpu.paint(scrolled, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, false, &dirty);
@@ -409,6 +429,205 @@ int main() {
         CHECK(db >= 40.0);
         cairo_surface_destroy(blit);
         cairo_surface_destroy(full);
+    }
+
+    {
+        GlEffects gl{EffectParams{}};
+        if (!gl.ok()) {
+            std::printf("SKIP atlas-growth/hidpi-scroll/burn-in (no GL): %s\n", gl.error().c_str());
+        } else {
+            auto utf8 = [](int cp) {
+                std::string s;
+                s.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                return s;
+            };
+
+            // First 48 px CJK paint that grows the atlas must match a warmed repaint.
+            GridPainter cjkPainter("WenQuanYi Micro Hei Mono", 48, 1);
+            const int cjkCols = 24, cjkRows = 32;
+            const int cjkW = cjkCols * cjkPainter.cellWidth() + 8;
+            const int cjkH = cjkRows * cjkPainter.cellHeight() + 8;
+            GpuGridRenderer cjkGpu;
+            CHECK(cjkGpu.init());
+            cjkGpu.setPainter(&cjkPainter);
+            cjkGpu.resize(cjkW, cjkH);
+            Grid cjk;
+            cjk.resize(cjkRows, cjkCols);
+            cjk.cursorVisible = false;
+            int cp = 0x4E00;
+            for (int r = 0; r < cjkRows; ++r)
+                for (int c = 0; c < cjkCols; c += 2) {
+                    cjk.at(r, c).text = utf8(cp++);
+                    cjk.at(r, c).width = 2;
+                    if (c + 1 < cjkCols) cjk.at(r, c + 1).width = 0;
+                }
+            CHECK(cjkGpu.atlasWidth() == 1024);
+            cjkGpu.paint(cjk, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0});
+            auto firstPx = readFbo(cjkGpu.sceneFbo(), cjkW, cjkH);
+            CHECK(cjkGpu.atlasWidth() > 1024);
+            cjkGpu.paint(cjk, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0});
+            auto warmPx = readFbo(cjkGpu.sceneFbo(), cjkW, cjkH);
+            int atlasMx = 0;
+            const double atlasDb = psnr(firstPx, warmPx, &atlasMx);
+            std::printf("atlas growth first paint vs warmed: PSNR %.2f dB maxdelta %d atlas %dx%d glyphs %zu\n", atlasDb,
+                        atlasMx, cjkGpu.atlasWidth(), cjkGpu.atlasHeight(), cjkGpu.atlasGlyphs());
+            CHECK(atlasDb >= 50.0);
+            CHECK(atlasMx <= 1);
+            cjkGpu.release();
+
+            auto scrollCheck = [&](int scale) {
+                GridPainter painter("DejaVu Sans Mono", 14, scale);
+                const int rows = 8, cols = 16;
+                const int originY = 6 * scale;
+                const int cellH = painter.cellHeight();
+                const int gridH = rows * cellH;
+                const int W = cols * painter.cellWidth() + 8 * scale;
+                const int H = originY + gridH + 10 * scale;  // leftover bottom margin, HiDPI-sensitive
+                GpuGridRenderer gpu;
+                CHECK(gpu.init());
+                gpu.setPainter(&painter);
+                gpu.resize(W, H);
+                Grid grid;
+                grid.resize(rows, cols);
+                grid.cursorVisible = true;
+                grid.cursorRow = rows - 1;
+                grid.cursorCol = 0;
+                for (int r = 0; r < rows; ++r)
+                    for (int c = 0; c < cols; ++c) {
+                        grid.at(r, c).text = std::string(1, static_cast<char>('A' + r));
+                        grid.at(r, c).fg = Color8{uint8_t(40 + r * 18), 180, 80};
+                    }
+                gpu.paint(grid, 4 * scale, originY, Color8{220, 220, 220}, Color8{0, 0, 0});
+
+                auto applyShift = [&](int shift) {
+                    Grid scrolled = grid;
+                    if (shift > 0) {
+                        for (int r = 0; r < rows - shift; ++r)
+                            for (int c = 0; c < cols; ++c) scrolled.at(r, c) = grid.at(r + shift, c);
+                        for (int r = rows - shift; r < rows; ++r)
+                            for (int c = 0; c < cols; ++c) scrolled.at(r, c) = Cell{};
+                        scrolled.at(rows - 1, 0).text = "Z";
+                    } else {
+                        const int up = -shift;
+                        for (int r = rows - 1; r >= up; --r)
+                            for (int c = 0; c < cols; ++c) scrolled.at(r, c) = grid.at(r - up, c);
+                        for (int r = 0; r < up; ++r)
+                            for (int c = 0; c < cols; ++c) scrolled.at(r, c) = Cell{};
+                        scrolled.at(0, 0).text = "Y";
+                    }
+                    scrolled.cursorRow = shift > 0 ? rows - 1 : 0;
+                    CHECK(gpu.scrollScene(shift, originY, cellH, Color8{0, 0, 0}, gridH));
+                    std::vector<char> dirty(static_cast<size_t>(rows), 0);
+                    if (shift > 0) {
+                        for (int r = rows - shift; r < rows; ++r) dirty[static_cast<size_t>(r)] = 1;
+                    } else {
+                        for (int r = 0; r < -shift; ++r) dirty[static_cast<size_t>(r)] = 1;
+                    }
+                    dirty[static_cast<size_t>(grid.cursorRow)] = 1;
+                    dirty[static_cast<size_t>(scrolled.cursorRow)] = 1;
+                    const int shiftedCursor = grid.cursorRow - shift;
+                    if (shiftedCursor >= 0 && shiftedCursor < rows) dirty[static_cast<size_t>(shiftedCursor)] = 1;
+                    gpu.paint(scrolled, 4 * scale, originY, Color8{220, 220, 220}, Color8{0, 0, 0}, false, &dirty);
+                    auto blitPx = readFbo(gpu.sceneFbo(), W, H);
+                    GpuGridRenderer full;
+                    CHECK(full.init());
+                    full.setPainter(&painter);
+                    full.resize(W, H);
+                    full.paint(scrolled, 4 * scale, originY, Color8{220, 220, 220}, Color8{0, 0, 0});
+                    auto fullPx = readFbo(full.sceneFbo(), W, H);
+                    int mx = 0;
+                    const double db = psnr(blitPx, fullPx, &mx);
+                    std::printf("gpu scroll-blit scale %d shift %d vs full: PSNR %.2f dB maxdelta %d\n", scale, shift, db,
+                                mx);
+                    CHECK(db >= 50.0);
+                    CHECK(mx <= 1);
+                    full.release();
+                    grid = scrolled;
+                    gpu.paint(grid, 4 * scale, originY, Color8{220, 220, 220}, Color8{0, 0, 0});
+                };
+                applyShift(2);
+                applyShift(-3);
+                gpu.release();
+            };
+            scrollCheck(1);
+            scrollCheck(2);
+
+            // ibm-3278: burn-in fade ticks must refresh rows outside the last dirty band.
+            const Profile* ibm = findProfile("ibm-3278");
+            CHECK(ibm);
+            if (ibm) {
+                EffectParams fx = ibm->fx;
+                CHECK(!fx.animated());
+                CHECK(fx.burnIn > 0);
+                const int W = 320, H = 160;
+                GridPainter painter("DejaVu Sans Mono", 14, 1);
+                GpuGridRenderer gpu;
+                CHECK(gpu.init());
+                gpu.setPainter(&painter);
+                gpu.resize(W, H);
+                Grid grid;
+                grid.resize(6, 20);
+                grid.cursorVisible = false;
+                for (int c = 0; c < 5; ++c) grid.at(0, c).text = std::string(1, static_cast<char>('A' + c));
+                for (int c = 0; c < 5; ++c) grid.at(4, c).text = std::string(1, static_cast<char>('K' + c));
+                gpu.paint(grid, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0});
+
+                GlPipeline bandPipe(fx);
+                GlPipeline fullPipe(fx);
+                CHECK(bandPipe.ok() && fullPipe.ok());
+                bandPipe.resize(W, H);
+                fullPipe.resize(W, H);
+                bandPipe.updateSourceFromTexture(gpu.sceneTexture(), 0.f);
+                fullPipe.updateSourceFromTexture(gpu.sceneTexture(), 0.f);
+                std::vector<uint8_t> warm(static_cast<size_t>(W) * H * 4);
+                bandPipe.renderToMemory(0.f, warm.data());
+                fullPipe.renderToMemory(0.f, warm.data());
+
+                Grid moved = grid;
+                for (int c = 0; c < 5; ++c) moved.at(4, c).text = " ";
+                moved.at(4, 0).text = "Z";
+                std::vector<char> one(static_cast<size_t>(moved.rows), 0);
+                one[4] = 1;
+                gpu.paint(moved, 4, 4, Color8{220, 220, 220}, Color8{0, 0, 0}, false, &one);
+                const int cellH = painter.cellHeight();
+                const int y0 = 4 + 4 * cellH, y1 = 4 + 5 * cellH;
+                bandPipe.updateSourceFromTexture(gpu.sceneTexture(), 40.f, y0, y1);
+                fullPipe.updateSourceFromTexture(gpu.sceneTexture(), 40.f);
+                CHECK(!bandPipe.lastUpdateFull());
+                std::vector<uint8_t> bandGhost(static_cast<size_t>(W) * H * 4), fullGhost(static_cast<size_t>(W) * H * 4);
+                bandPipe.renderToMemory(80.f, bandGhost.data());
+                fullPipe.renderToMemory(80.f, fullGhost.data());
+                int ghostMx = 0;
+                const double ghostDb = psnr(bandGhost, fullGhost, &ghostMx);
+                std::printf("ibm-3278 burn-in ghost frame vs full: PSNR %.2f dB maxdelta %d\n", ghostDb, ghostMx);
+
+                const float fade = fx.burnInFadeMs() + 50.f;
+                std::vector<uint8_t> bandFade(static_cast<size_t>(W) * H * 4), fullFade(static_cast<size_t>(W) * H * 4);
+                bandPipe.renderToMemory(40.f + fade, bandFade.data());
+                fullPipe.renderToMemory(40.f + fade, fullFade.data());
+                int mx = 0;
+                const double db = psnr(bandFade, fullFade, &mx);
+                std::printf("ibm-3278 burn-in fade vs full: PSNR %.2f dB maxdelta %d fadeMs %.0f\n", db, mx, fade);
+                CHECK(db >= 40.0);
+                CHECK(mx <= 4);
+
+                // Row 0 sits outside the last dirty band; after decay it must match the full pipe.
+                int row0Delta = 0;
+                const int row0Y = 4 + cellH / 2;
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = (static_cast<size_t>(row0Y) * W + static_cast<size_t>(x)) * 4;
+                    for (int c = 0; c < 3; ++c)
+                        row0Delta = std::max(row0Delta, std::abs(int(bandFade[i + c]) - int(fullFade[i + c])));
+                }
+                std::printf("ibm-3278 burn-in row0 outside dirty band maxdelta %d\n", row0Delta);
+                CHECK(row0Delta <= 4);
+                bandPipe.release();
+                fullPipe.release();
+                gpu.release();
+            }
+        }
     }
 
     if (failures) std::fprintf(stderr, "perf_test: %d failure(s)\n", failures);

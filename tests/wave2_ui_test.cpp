@@ -133,6 +133,41 @@ int main(int argc, char** argv) {
         w.hide();
     }
 
+    {
+        ViewOptions o;
+        o.profile = "amber";
+        o.crtAnimation = false;
+        o.effectsQuality = EffectsQuality::Static;
+        o.command = {"/bin/sh", "-c", "exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(800, 500);
+        w.show();
+        TerminalView* v = w.start();
+        pump(400);
+        CHECK(v && v->glAreaLive());
+        if (v) {
+            CHECK(waitFor([&] { return !v->gpuDirtyForTest(); }, 800));
+            v->session().feed("\x1b[1;1HTOP-DIRTY-ROW");
+            CHECK(v->updateContentForTest());
+            CHECK(!v->gpuPaintFullForTest());
+            const auto first = v->paintRowsForTest();
+            CHECK(!first.empty() && first[0]);
+            CHECK(v->gpuDirtyForTest());
+            v->session().feed("\x1b[12;1HBOTTOM-DIRTY-ROW");
+            CHECK(v->updateContentForTest());
+            const auto merged = v->paintRowsForTest();
+            CHECK(v->gpuDirtyForTest());
+            CHECK(!v->gpuPaintFullForTest());
+            CHECK(merged.size() > 11 && merged[0] && merged[11]);
+            std::printf("deferred GPU dirty rows: row0=%d row11=%d full=%d\n", merged[0] ? 1 : 0,
+                        merged.size() > 11 && merged[11] ? 1 : 0, v->gpuPaintFullForTest() ? 1 : 0);
+            v->queueGlRenderForTest();
+            CHECK(waitFor([&] { return !v->gpuDirtyForTest(); }, 800));
+        }
+        w.hide();
+    }
+
     if (failures) std::fprintf(stderr, "wave2_ui_test: %d failure(s)\n", failures);
     else std::printf("wave2_ui_test: OK\n");
     return failures ? 1 : 0;
