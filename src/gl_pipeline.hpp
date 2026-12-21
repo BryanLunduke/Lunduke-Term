@@ -58,6 +58,12 @@ public:
     // Effects tick into `fbo` (0 = default framebuffer) at (0,0,width,height). flipY for window
     // framebuffers (GtkGLArea); false for the internal FBO that readPixels() reads.
     void render(float timeMs, unsigned fbo, bool flipY);
+    // Last content-update dirty band in source pixels (full screen when y1 <= y0).
+    void lastDirtyBand(int& y0, int& y1) const {
+        y0 = dynY0_;
+        y1 = dynY1_;
+    }
+    bool lastUpdateFull() const { return dynFull_; }
     // Same as render(), then scale-blit into `viewW` x `viewH` when the live GtkGLArea
     // allocation is larger or smaller than the pipeline (mid-resize). Fills the whole viewport.
     void renderToViewport(float timeMs, unsigned fbo, bool flipY, int viewW, int viewH);
@@ -107,11 +113,16 @@ private:
     size_t liveTexBytes_ = 0;
     std::unordered_map<unsigned, size_t> texBytes_;
     void deleteTex(unsigned* t);
+    void ensureBurn();
+    void releaseBurn();
+    int paddedBand(int rowBegin, int rowEnd, int& sy0, int& sy1) const;
     int burnCur_ = 0;
     int w_ = 0, h_ = 0, hw_ = 0, hh_ = 0, bw_ = 0, bh_ = 0;
     float burnLast_ = 0, burnPrev_ = 0;
     bool haveBurn_ = false;
     bool haveSource_ = false;
+    int dynY0_ = 0, dynY1_ = 0;
+    bool dynFull_ = true;
     std::vector<float> weights_;
     // Uniform locations per program (-1: not active in that program, ignored by glUniform*).
     struct UniformLocations {

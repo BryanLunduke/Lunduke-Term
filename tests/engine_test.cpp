@@ -80,13 +80,13 @@ int main() {
         Grid g;
         s.fillGrid(g);
         const Cell& a = g.at(0, 0);
-        CHECK(a.text == "A" && a.faint && a.strikethrough && a.overline);
-        CHECK(a.underline == Underline::Curly && a.underlineColored);
+        CHECK(a.text == "A" && a.faint() && a.strikethrough() && a.overline());
+        CHECK(a.underline() == Underline::Curly && a.underlineColored());
         CHECK(a.underlineColor.r == 1 && a.underlineColor.g == 2 && a.underlineColor.b == 3);
-        CHECK(g.at(0, 1).underline == Underline::Double);
-        CHECK(g.at(0, 2).underline == Underline::Dotted);
-        CHECK(g.at(0, 3).underline == Underline::Dashed);
-        CHECK(g.at(0, 4).underline == Underline::Double);  // SGR 21
+        CHECK(g.at(0, 1).underline() == Underline::Double);
+        CHECK(g.at(0, 2).underline() == Underline::Dotted);
+        CHECK(g.at(0, 3).underline() == Underline::Dashed);
+        CHECK(g.at(0, 4).underline() == Underline::Double);  // SGR 21
     }
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -324,8 +324,12 @@ private:
     mutable int viewCacheOff_ = -1;
     mutable bool viewCacheAlt_ = false;
     mutable long viewCacheTop_ = -1;  // global line of cache row 0
+    mutable bool viewReverse_ = false;
     mutable int lastFillRowsRead_ = 0;
     void readCacheRow(int r, int off) const;
+    void applyStyle(Cell& cell, const void* style) const;
+    bool readLiveRow(int r) const;
+    void cleanRenderState() const;
 };
 
 }  // namespace lterm

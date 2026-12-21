@@ -162,31 +162,68 @@ inline std::string& operator+=(std::string& s, const CellText& t) {
 // SGR underline. Drawn by the painter; None is the only style that is not a line.
 enum class Underline : uint8_t { None = 0, Single, Double, Curly, Dotted, Dashed };
 
+// Packed SGR / paint flags. Underline style occupies bits 9..11.
+enum CellFlag : uint16_t {
+    kCellBold = 1u << 0,
+    kCellItalic = 1u << 1,
+    kCellFaint = 1u << 2,
+    kCellUnderlineColored = 1u << 3,
+    kCellStrikethrough = 1u << 4,
+    kCellOverline = 1u << 5,
+    kCellBlink = 1u << 6,
+    kCellConceal = 1u << 7,
+    kCellSelected = 1u << 8,
+    kCellUnderlineShift = 9,
+    kCellUnderlineMask = static_cast<uint16_t>(0x7u << kCellUnderlineShift),
+};
+
 struct Cell {
     CellText text;  // UTF-8, empty = blank
     Color8 fg{208, 208, 208};
     Color8 bg{0, 0, 0};
-    bool bold = false;
-    bool italic = false;
-    bool faint = false;           // SGR 2
-    Underline underline = Underline::None;
-    bool underlineColored = false;
-    Color8 underlineColor{};      // SGR 58, when underlineColored
-    bool strikethrough = false;   // SGR 9
-    bool overline = false;        // SGR 53
-    bool blink = false;           // SGR 5; painted blinking while any visible cell has it
-    bool conceal = false;        // SGR 8; text is kept for copy, not drawn
-    int width = 1;     // 2 for wide characters; the following cell has width 0
-    bool selected = false;  // painted with fg/bg swapped
+    Color8 underlineColor{};  // SGR 58, when underlineColored
+    uint8_t width = 1;        // 2 for wide characters; the following cell has width 0
+    uint16_t flags = 0;
+
+    bool bold() const { return (flags & kCellBold) != 0; }
+    bool italic() const { return (flags & kCellItalic) != 0; }
+    bool faint() const { return (flags & kCellFaint) != 0; }
+    bool underlineColored() const { return (flags & kCellUnderlineColored) != 0; }
+    bool strikethrough() const { return (flags & kCellStrikethrough) != 0; }
+    bool overline() const { return (flags & kCellOverline) != 0; }
+    bool blink() const { return (flags & kCellBlink) != 0; }
+    bool conceal() const { return (flags & kCellConceal) != 0; }
+    bool selected() const { return (flags & kCellSelected) != 0; }
+    Underline underline() const {
+        return static_cast<Underline>((flags & kCellUnderlineMask) >> kCellUnderlineShift);
+    }
+
+    void setFlag(uint16_t bit, bool on) {
+        if (on) flags = static_cast<uint16_t>(flags | bit);
+        else flags = static_cast<uint16_t>(flags & ~bit);
+    }
+    void setBold(bool on) { setFlag(kCellBold, on); }
+    void setItalic(bool on) { setFlag(kCellItalic, on); }
+    void setFaint(bool on) { setFlag(kCellFaint, on); }
+    void setUnderlineColored(bool on) { setFlag(kCellUnderlineColored, on); }
+    void setStrikethrough(bool on) { setFlag(kCellStrikethrough, on); }
+    void setOverline(bool on) { setFlag(kCellOverline, on); }
+    void setBlink(bool on) { setFlag(kCellBlink, on); }
+    void setConceal(bool on) { setFlag(kCellConceal, on); }
+    void setSelected(bool on) { setFlag(kCellSelected, on); }
+    void setUnderline(Underline u) {
+        flags = static_cast<uint16_t>((flags & ~kCellUnderlineMask) |
+                                      ((static_cast<uint16_t>(u) << kCellUnderlineShift) & kCellUnderlineMask));
+    }
+
     bool operator==(const Cell& o) const {
-        return width == o.width && selected == o.selected && bold == o.bold && italic == o.italic && faint == o.faint &&
-               underline == o.underline && underlineColored == o.underlineColored && underlineColor == o.underlineColor &&
-               strikethrough == o.strikethrough && overline == o.overline && blink == o.blink && conceal == o.conceal &&
-               fg == o.fg && bg == o.bg &&
+        return width == o.width && flags == o.flags && underlineColor == o.underlineColor && fg == o.fg && bg == o.bg &&
                text == o.text;
     }
     bool operator!=(const Cell& o) const { return !(*this == o); }
 };
+
+static_assert(sizeof(Cell) <= 44, "Cell must stay compact after packing style flags");
 
 struct Grid {
     int rows = 0, cols = 0;
@@ -229,6 +266,28 @@ inline std::vector<char> changedRows(const Grid& before, const Grid& after) {
         if (after.cursorRow >= 0 && after.cursorRow < after.rows) dirty[after.cursorRow] = 1;
     }
     return dirty;
+}
+
+// How many rows `after` is shifted relative to `before`. Positive: content moved up
+// (typical output scroll). 0 when the viewport did not slide by a whole number of rows.
+inline int viewportShiftRows(const Grid& before, const Grid& after) {
+    if (before.rows != after.rows || before.cols != after.cols || after.rows < 2) return 0;
+    auto sameRow = [&](int br, int ar) {
+        for (int c = 0; c < after.cols; ++c)
+            if (before.at(br, c) != after.at(ar, c)) return false;
+        return true;
+    };
+    for (int n = 1; n < after.rows; ++n) {
+        bool up = true;
+        for (int r = 0; r < after.rows - n && up; ++r)
+            if (!sameRow(r + n, r)) up = false;
+        if (up) return n;
+        bool down = true;
+        for (int r = n; r < after.rows && down; ++r)
+            if (!sameRow(r - n, r)) down = false;
+        if (down) return -n;
+    }
+    return 0;
 }
 
 }  // namespace lterm

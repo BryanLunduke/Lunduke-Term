@@ -837,7 +837,7 @@ static void testGridCursorDiff() {
     auto d = changedRows(a, b);
     CHECK(d[0] == 1 && d[1] == 0);
     b = a;
-    b.at(2, 1).selected = true;
+    b.at(2, 1).setSelected(true);
     d = changedRows(a, b);
     CHECK(d[2] == 1 && d[0] == 0);
 }
@@ -967,10 +967,10 @@ static void testScrollbackCells() {
     Grid before;
     s.fillGrid(before, 0);
     CHECK(before.at(0, 0).text == "A");
-    CHECK(before.at(0, 0).bold && before.at(0, 0).italic);
-    CHECK(before.at(0, 0).underline == Underline::Curly);
-    CHECK(before.at(0, 0).strikethrough && before.at(0, 0).overline);
-    CHECK(before.at(0, 0).underlineColored);
+    CHECK(before.at(0, 0).bold() && before.at(0, 0).italic());
+    CHECK(before.at(0, 0).underline() == Underline::Curly);
+    CHECK(before.at(0, 0).strikethrough() && before.at(0, 0).overline());
+    CHECK(before.at(0, 0).underlineColored());
     CHECK(before.at(0, 0).underlineColor.r == 10 && before.at(0, 0).underlineColor.b == 30);
     CHECK(before.at(0, 1).fg.r > 150 && before.at(0, 1).bg.g > 80);
     CHECK(before.at(0, 2).text == "C");
@@ -982,7 +982,7 @@ static void testScrollbackCells() {
     Grid hist;
     s.fillGrid(hist, static_cast<int>(s.scrollbackSize()));
     CHECK(hist.at(0, 0).text == "A");
-    CHECK(hist.at(0, 0).underline == Underline::Curly && hist.at(0, 0).strikethrough);
+    CHECK(hist.at(0, 0).underline() == Underline::Curly && hist.at(0, 0).strikethrough());
     CHECK(hist.at(0, 3).text == "e\xcc\x81");
     CHECK(hist.at(0, 4).width == 2);
     // Growing the window reflows; the styled row is still readable.
@@ -991,7 +991,7 @@ static void testScrollbackCells() {
     s.fillGrid(after, 0);
     bool found = false;
     for (int r = 0; r < after.rows; ++r)
-        if (after.at(r, 0).text == "A" && after.at(r, 0).underline == Underline::Curly) found = true;
+        if (after.at(r, 0).text == "A" && after.at(r, 0).underline() == Underline::Curly) found = true;
     CHECK(found);
     CHECK(s.scrollbackBytes() > 0);
     std::printf("scrollback cells: styled row round-tripped; resident %zu bytes\n", s.scrollbackBytes());

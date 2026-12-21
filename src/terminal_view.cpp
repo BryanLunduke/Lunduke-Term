@@ -744,6 +744,7 @@ void TerminalView::chooseMode() {
         if (w_ > 0) cpu_->resize(w_, h_);
     }
     if (m != Mode::Cpu) cpu_.reset();  // frees ~45 MB of float buffers when not in use
+    if (m != Mode::Gl) ensureSrcSurface();
     syncCpuOutput();
     const bool hadFocus = area_.has_focus() || (gl_ && gl_->has_focus());
     // LCOS#220: while the right-click menu is up it holds the keyboard, so neither drawing
@@ -797,6 +798,26 @@ void TerminalView::onGlRealize() {
     glRenderer_ = r ? r : "?";
     glParamsStale_ = true;
     updateQuality();
+    // Compile/load CRT programs now (disk shader cache) so the first content frame
+    // does not pay the cold-compile hitch after the shell prompt arrives.
+    if (!glPipe_) {
+        glPipe_.reset(new GlPipeline(fx_));
+        glParamsStale_ = false;
+        if (!glPipe_->ok()) {
+            fallbackToCpu(glPipe_->error());
+            glPipe_->release();
+            glPipe_.reset();
+        }
+    }
+    if (glPipe_ && glPipe_->ok() && !gpu_) {
+        gpu_.reset(new GpuGridRenderer);
+        if (!gpu_->init()) {
+            gpu_->release();
+            gpu_.reset();
+        } else if (painter_) {
+            gpu_->setPainter(painter_.get());
+        }
+    }
     signalBackend.emit(backendName());
     updateAnimation();
 }
@@ -876,16 +897,25 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             const bool inverse = session_->reverseVideo() != bellFlash_;
             const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
             const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
+            if (pendingGpuScroll_ != 0 && !gpuPaintFull_) {
+                gpu_->scrollScene(pendingGpuScroll_, marginY_, painter_->cellHeight(), clearColor);
+                pendingGpuScroll_ = 0;
+            } else {
+                pendingGpuScroll_ = 0;
+            }
             gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor, textBlinkOff_,
                         gpuPaintFull_ ? nullptr : &paintRows_);
             const int y0 = (effectsSourceStale_ || gpuPaintFull_) ? 0 : srcDirtyY0_;
             const int y1 = (effectsSourceStale_ || gpuPaintFull_) ? h_ : srcDirtyY1_;
             glPipe_->updateSourceFromTexture(gpu_->sceneTexture(), static_cast<float>(t), y0, y1);
-        } else if (src_) {
-            cairo_surface_flush(src_);
-            const int y0 = effectsSourceStale_ ? 0 : srcDirtyY0_, y1 = effectsSourceStale_ ? h_ : srcDirtyY1_;
-            glPipe_->updateSource(cairo_image_surface_get_data(src_), cairo_image_surface_get_stride(src_),
-                                  PixelOrder::BGRA, static_cast<float>(t), y0, y1);
+        } else {
+            ensureSrcSurface();
+            if (src_) {
+                cairo_surface_flush(src_);
+                const int y0 = effectsSourceStale_ ? 0 : srcDirtyY0_, y1 = effectsSourceStale_ ? h_ : srcDirtyY1_;
+                glPipe_->updateSource(cairo_image_surface_get_data(src_), cairo_image_surface_get_stride(src_),
+                                      PixelOrder::BGRA, static_cast<float>(t), y0, y1);
+            }
         }
         if (opts_.stats) glFinish();
         if (frameCpu0_ >= 0) uploadCpuMs_ += processCpuMs() - u0;
@@ -993,10 +1023,42 @@ void TerminalView::allocateSurfaces() {
     if (src_) cairo_surface_destroy(src_);
     if (out_) cairo_surface_destroy(out_);
     out_ = nullptr;
-    src_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w_, h_);
+    src_ = nullptr;
     cpuOutValid_ = false;
     ++surfaceAllocs_;
+    // GL + GPU atlas paints into the scene texture; the Cairo source is only for
+    // plain/CPU and for a Cairo-to-GL fallback.
+    if (mode_ != Mode::Gl) ensureSrcSurface();
     syncCpuOutput();
+}
+
+void TerminalView::ensureSrcSurface() {
+    if (src_ || w_ <= 0 || h_ <= 0) return;
+    src_ = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w_, h_);
+}
+
+bool TerminalView::shiftCairoSurface(int rows) {
+    if (!src_ || !painter_ || rows == 0) return false;
+    cairo_surface_flush(src_);
+    const int cellH = painter_->cellHeight();
+    const int dy = rows * cellH;
+    const int stride = cairo_image_surface_get_stride(src_);
+    uint8_t* data = cairo_image_surface_get_data(src_);
+    const int y0 = std::max(0, marginY_);
+    const int y1 = std::min(h_, marginY_ + (session_ ? session_->rows() : 0) * cellH);
+    if (y1 <= y0 || std::abs(dy) >= (y1 - y0)) return false;
+    if (dy > 0) {
+        const int bytes = (y1 - y0 - dy) * stride;
+        if (bytes > 0) std::memmove(data + static_cast<size_t>(y0) * stride, data + static_cast<size_t>(y0 + dy) * stride,
+                                    static_cast<size_t>(bytes));
+    } else {
+        const int up = -dy;
+        const int bytes = (y1 - y0 - up) * stride;
+        if (bytes > 0) std::memmove(data + static_cast<size_t>(y0 + up) * stride, data + static_cast<size_t>(y0) * stride,
+                                    static_cast<size_t>(bytes));
+    }
+    cairo_surface_mark_dirty(src_);
+    return true;
 }
 
 // The GL path paints src_ and uploads it. out_ is only the target of CpuEffects::renderTo, so it
@@ -1126,14 +1188,14 @@ void TerminalView::applyRowOverlays(int r, const Grid& src, long top, bool inver
     if (hoverRow_ == r && hoverRow_ >= 0) {
         for (int c = std::max(0, hoverCol0_); c <= std::min(cur_.cols - 1, hoverCol1_); ++c) {
             Cell& cell = cur_.at(r, c);
-            if (cell.underline == Underline::None) cell.underline = Underline::Single;
+            if (cell.underline() == Underline::None) cell.setUnderline(Underline::Single);
         }
     }
     if (sel_.active()) {
         for (int c = 0; c < cur_.cols; ++c)
             if (sel_.contains(top + r, c)) {
                 Cell& cell = cur_.at(r, c);
-                cell.selected = true;
+                cell.setSelected(true);
                 std::swap(cell.fg, cell.bg);
             }
     }
@@ -1169,11 +1231,13 @@ void TerminalView::applyRowOverlays(int r, const Grid& src, long top, bool inver
 }
 
 bool TerminalView::updateContent() {
-    if (!src_ || (!contentDirty_ && !fullRepaint_)) return false;
+    if (mode_ != Mode::Gl) ensureSrcSurface();
+    if ((mode_ != Mode::Gl && !src_) || (!contentDirty_ && !fullRepaint_)) return false;
     const auto t0 = std::chrono::steady_clock::now();
     const Grid& src = session_->filledGrid(scrollOffset_);
     if (session_->takeColorsChanged()) fullRepaint_ = true;
     const bool sizeChanged = raw_.rows != src.rows || raw_.cols != src.cols || cur_.rows != src.rows || cur_.cols != src.cols;
+    const int shiftRows = (!fullRepaint_ && !sizeChanged) ? viewportShiftRows(raw_, src) : 0;
     std::vector<char> termDirty;
     if (sizeChanged) {
         raw_ = src;
@@ -1234,7 +1298,7 @@ bool TerminalView::updateContent() {
             if (blinkPhaseDirty_ || textBlinkOff_ != paintedBlinkOff_ || bellFlash_ != paintedBell_) {
                 for (int r = 0; r < src.rows; ++r)
                     for (int c = 0; c < src.cols; ++c)
-                        if (raw_.at(r, c).blink || bellFlash_ != paintedBell_) {
+                        if (raw_.at(r, c).blink() || bellFlash_ != paintedBell_) {
                             markPaintRow(r);
                             break;
                         }
@@ -1250,9 +1314,32 @@ bool TerminalView::updateContent() {
             blinkPhaseDirty_ = false;
             return false;
         }
-        if (dirtyN >= src.rows) full = true;
+        if (dirtyN >= src.rows && shiftRows == 0) full = true;
     }
     if (full) paintRows_.assign(static_cast<size_t>(src.rows), 1);
+
+    bool scrolled = false;
+    if (!full && shiftRows != 0 && std::abs(shiftRows) < src.rows && painter_) {
+        scrolled = true;
+        if (mode_ != Mode::Gl || !(gpu_ && gpu_->ok())) shiftCairoSurface(shiftRows);
+        else pendingGpuScroll_ = shiftRows;
+        paintRows_.assign(static_cast<size_t>(src.rows), 0);
+        if (shiftRows > 0) {
+            for (int r = src.rows - shiftRows; r < src.rows; ++r) markPaintRow(r);
+        } else {
+            for (int r = 0; r < -shiftRows; ++r) markPaintRow(r);
+        }
+        markPaintRow(cur_.cursorRow);
+        markPaintRow(src.cursorRow);
+        if (cur_.cursorRow - shiftRows >= 0) markPaintRow(cur_.cursorRow - shiftRows);
+        if (sel_.active() || hoverRow_ >= 0 || !matches_.empty() || visibleBlink_ || textBlinkOff_) {
+            for (int r = 0; r < src.rows; ++r) markPaintRow(r);
+            scrolled = false;
+            pendingGpuScroll_ = 0;
+            full = true;
+            paintRows_.assign(static_cast<size_t>(src.rows), 1);
+        }
+    }
 
     const long top = session_->topLine() - scrollOffset_;
     for (int r = 0; r < src.rows; ++r)
@@ -1275,7 +1362,7 @@ bool TerminalView::updateContent() {
     visibleBlink_ = false;
     for (int r = 0; r < cur_.rows && !visibleBlink_; ++r)
         for (int c = 0; c < cur_.cols; ++c)
-            if (raw_.at(r, c).blink && raw_.at(r, c).width != 0) {
+            if (raw_.at(r, c).blink() && raw_.at(r, c).width != 0) {
                 visibleBlink_ = true;
                 break;
             }
@@ -1302,7 +1389,8 @@ bool TerminalView::updateContent() {
     paintedInverse_ = inverse;
     if (n == 0 && !full) return false;
     const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
-    if (mode_ != Mode::Gl) {
+    if (mode_ != Mode::Gl || !(gpu_ && gpu_->ok())) {
+        ensureSrcSurface();
         cairo_t* c = cairo_create(src_);
         if (full) {
             cairo_set_source_rgb(c, clearColor.r / 255.0, clearColor.g / 255.0, clearColor.b / 255.0);
@@ -1321,7 +1409,7 @@ bool TerminalView::updateContent() {
     gpuPaintFull_ = full;
     fullRepaint_ = false;
     int y0 = 0, y1 = h_;
-    if (!full) {
+    if (!full && !scrolled) {
         y0 = std::max(0, marginY_ + r0 * painter_->cellHeight());
         y1 = std::min(h_, marginY_ + (r1 + 1) * painter_->cellHeight());
     }
@@ -1742,7 +1830,12 @@ bool TerminalView::readSlice(bool* more) {
                     return false;
                 },
                 250);
-        requestFrame(echo);
+        if (*more && !echo) {
+            // Flood: keep parsing; paint the latest viewport on the flood cadence.
+            ensureFrameClock();
+        } else {
+            requestFrame(echo);
+        }
         noteBlinkActivity();  // output restarts the blink timeout; DECSCUSR / ?12 may change it
         noteUserActivity();   // streaming PTY output keeps the idle screensaver awake
         // Output overwrote the selected text (clear, an editor redraw): drop the selection. A
@@ -1751,7 +1844,10 @@ bool TerminalView::readSlice(bool* more) {
             sel_.clear();
     }
     ensureWriteWatch();  // replies (DA, DSR) that did not fit
-    if (!*more) scheduleCompress();  // flood is over: compress idle scrollback, then return freed pages
+    if (!*more) {
+        if (contentDirty_) requestFrame(false);  // flood subsided: present the latest viewport now
+        scheduleCompress();  // flood is over: compress idle scrollback, then return freed pages
+    }
     updateScrollbar();
     return alive;  // false: EOF/HUP; the child watch decides what happens to the window
 }

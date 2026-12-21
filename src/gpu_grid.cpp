@@ -40,18 +40,19 @@ in vec2 vUv;
 in vec4 vTint;
 in float vMode;
 uniform sampler2D atlas;
+uniform sampler2D atlasColor;
 out vec4 fragColor;
 void main() {
     if (vMode < 0.5) {
         fragColor = vTint;
         return;
     }
-    vec4 s = texture(atlas, vUv);
     if (vMode < 1.5) {
-        fragColor = vec4(vTint.rgb, vTint.a * s.a);
+        float cov = texture(atlas, vUv).r;
+        fragColor = vec4(vTint.rgb, vTint.a * cov);
         return;
     }
-    fragColor = s;
+    fragColor = texture(atlasColor, vUv);
 }
 )";
 
@@ -68,18 +69,17 @@ void surfaceToAtlas(cairo_surface_t* s, bool colour, std::vector<uint8_t>& out, 
     const int ss = cairo_image_surface_get_stride(s);
     const uint8_t* d = cairo_image_surface_get_data(s);
     if (!colour) {
+        stride = w;
+        out.assign(static_cast<size_t>(stride) * h, 0);
         for (int y = 0; y < h; ++y) {
             const uint8_t* row = d + static_cast<size_t>(y) * ss;
             uint8_t* o = out.data() + static_cast<size_t>(y) * stride;
-            for (int x = 0; x < w; ++x) {
-                o[x * 4 + 0] = 255;
-                o[x * 4 + 1] = 255;
-                o[x * 4 + 2] = 255;
-                o[x * 4 + 3] = row[x];
-            }
+            for (int x = 0; x < w; ++x) o[x] = row[x];
         }
         return;
     }
+    stride = w * 4;
+    out.assign(static_cast<size_t>(stride) * h, 0);
     for (int y = 0; y < h; ++y) {
         const uint32_t* row = reinterpret_cast<const uint32_t*>(d + static_cast<size_t>(y) * ss);
         uint8_t* o = out.data() + static_cast<size_t>(y) * stride;
@@ -207,31 +207,43 @@ bool GpuGridRenderer::init() {
     glBindVertexArray(0);
     lookUpUniforms();
     atlasW_ = atlasH_ = 1024;
-    glGenTextures(1, &texAtlas_);
-    glBindTexture(GL_TEXTURE_2D, texAtlas_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, atlasW_, atlasH_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    allocAtlasTextures(atlasW_, atlasH_);
     ok_ = true;
     return true;
+}
+
+void GpuGridRenderer::allocAtlasTextures(int w, int h) {
+    auto setup = [](unsigned tex, GLenum internal, GLenum format, GLenum type, int tw, int th) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, internal, tw, th, 0, format, type, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
+    if (!texAtlas_) glGenTextures(1, &texAtlas_);
+    if (!texAtlasColor_) glGenTextures(1, &texAtlasColor_);
+    setup(texAtlas_, GL_R8, GL_RED, GL_UNSIGNED_BYTE, w, h);
+    setup(texAtlasColor_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, w, h);
 }
 
 void GpuGridRenderer::release() {
     if (fboScene_) glDeleteFramebuffers(1, &fboScene_);
     if (texScene_) glDeleteTextures(1, &texScene_);
     if (texAtlas_) glDeleteTextures(1, &texAtlas_);
+    if (texAtlasColor_) glDeleteTextures(1, &texAtlasColor_);
+    if (fboScroll_) glDeleteFramebuffers(1, &fboScroll_);
+    if (texScroll_) glDeleteTextures(1, &texScroll_);
     if (vboInst_) glDeleteBuffers(1, &vboInst_);
     if (vboQuad_) glDeleteBuffers(1, &vboQuad_);
     if (vao_) glDeleteVertexArrays(1, &vao_);
     if (prog_) glDeleteProgram(prog_);
-    fboScene_ = texScene_ = texAtlas_ = vboInst_ = vboQuad_ = vao_ = prog_ = 0;
+    fboScene_ = texScene_ = texAtlas_ = texAtlasColor_ = fboScroll_ = texScroll_ = vboInst_ = vboQuad_ = vao_ = prog_ = 0;
     atlas_.clear();
     solids_.clear();
     glyphs_.clear();
     instCap_ = 0;
-    locView_ = locAtlas_ = -1;
+    locView_ = locAtlas_ = locAtlasColor_ = -1;
     ok_ = false;
     w_ = h_ = 0;
 }
@@ -241,6 +253,8 @@ void GpuGridRenderer::lookUpUniforms() {
     locView_ = glGetUniformLocation(prog_, "view");
     ++gGpuUniformLookups;
     locAtlas_ = glGetUniformLocation(prog_, "atlas");
+    ++gGpuUniformLookups;
+    locAtlasColor_ = glGetUniformLocation(prog_, "atlasColor");
 }
 
 long GpuGridRenderer::uniformLookups() { return gGpuUniformLookups; }
@@ -258,6 +272,9 @@ void GpuGridRenderer::resize(int width, int height) {
     if (width == w_ && height == h_ && texScene_) return;
     if (fboScene_) glDeleteFramebuffers(1, &fboScene_);
     if (texScene_) glDeleteTextures(1, &texScene_);
+    if (fboScroll_) glDeleteFramebuffers(1, &fboScroll_);
+    if (texScroll_) glDeleteTextures(1, &texScroll_);
+    fboScroll_ = texScroll_ = 0;
     w_ = width;
     h_ = height;
     glGenTextures(1, &texScene_);
@@ -288,28 +305,35 @@ bool GpuGridRenderer::ensureAtlas(int needW, int needH) {
     }
     if (atlasW_ < 4096) {
         const int nw = atlasW_ * 2, nh = atlasH_ * 2;
-        GLuint neu = 0;
-        glGenTextures(1, &neu);
-        glBindTexture(GL_TEXTURE_2D, neu);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        GLuint fbo = 0;
-        glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texAtlas_, 0);
-        // Copy by reading back: portable on GL 3.3 without copy_image.
-        std::vector<uint8_t> px(static_cast<size_t>(atlasW_) * atlasH_ * 4);
+        GLuint neuR = 0, neuC = 0;
+        glGenTextures(1, &neuR);
+        glGenTextures(1, &neuC);
+        auto setup = [](unsigned tex, GLenum internal, GLenum format, int tw, int th) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, internal, tw, th, 0, format, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        };
+        setup(neuR, GL_R8, GL_RED, nw, nh);
+        setup(neuC, GL_RGBA8, GL_RGBA, nw, nh);
+        std::vector<uint8_t> mono(static_cast<size_t>(atlasW_) * atlasH_);
+        std::vector<uint8_t> colour(static_cast<size_t>(atlasW_) * atlasH_ * 4);
         glBindTexture(GL_TEXTURE_2D, texAtlas_);
-        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-        glBindTexture(GL_TEXTURE_2D, neu);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, atlasW_, atlasH_, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        glDeleteFramebuffers(1, &fbo);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, mono.data());
+        glBindTexture(GL_TEXTURE_2D, texAtlasColor_);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, colour.data());
+        glBindTexture(GL_TEXTURE_2D, neuR);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, atlasW_, atlasH_, GL_RED, GL_UNSIGNED_BYTE, mono.data());
+        glBindTexture(GL_TEXTURE_2D, neuC);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, atlasW_, atlasH_, GL_RGBA, GL_UNSIGNED_BYTE, colour.data());
         glDeleteTextures(1, &texAtlas_);
-        texAtlas_ = neu;
+        glDeleteTextures(1, &texAtlasColor_);
+        texAtlas_ = neuR;
+        texAtlasColor_ = neuC;
         atlasW_ = nw;
         atlasH_ = nh;
         return ensureAtlas(needW, needH);
@@ -329,11 +353,18 @@ bool GpuGridRenderer::packForTest(int w, int h, AtlasEntry& out) {
     return true;
 }
 
-void GpuGridRenderer::uploadAtlasRect(int x, int y, int w, int h, bool, const uint8_t* px, int stride) {
-    glBindTexture(GL_TEXTURE_2D, texAtlas_);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+void GpuGridRenderer::uploadAtlasRect(int x, int y, int w, int h, bool colour, const uint8_t* px, int stride) {
+    if (colour) {
+        glBindTexture(GL_TEXTURE_2D, texAtlasColor_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, texAtlas_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RED, GL_UNSIGNED_BYTE, px);
+    }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
@@ -341,7 +372,7 @@ AtlasEntry* GpuGridRenderer::glyphEntry(const Cell& cell) {
     if (!painter_) return nullptr;
     Key key;
     key.text = cell.text;
-    key.flags = static_cast<uint8_t>((cell.bold ? 1 : 0) | (cell.italic ? 2 : 0));
+    key.flags = static_cast<uint8_t>((cell.bold() ? 1 : 0) | (cell.italic() ? 2 : 0));
     key.width = static_cast<uint8_t>(cell.width == 2 ? 2 : 1);
     auto it = atlas_.find(key);
     if (it != atlas_.end()) return &it->second;
@@ -380,22 +411,22 @@ void GpuGridRenderer::pushSolid(std::vector<Instance>& out, float x, float y, fl
 
 void GpuGridRenderer::drawDecorations(std::vector<Instance>& out, const Cell& cell, int x, int y, int w, int h,
                                       Color8 textColor) {
-    const bool ul = cell.underline != Underline::None;
-    if (!ul && !cell.strikethrough && !cell.overline) return;
+    const bool ul = cell.underline() != Underline::None;
+    if (!ul && !cell.strikethrough() && !cell.overline()) return;
     const int scale = painter_ ? painter_->scale() : 1;
     const int t = std::max(scale, std::max(1, h / 14));
     auto bar = [&](int yy, int hh, Color8 c) { pushSolid(out, float(x), float(yy), float(w), float(std::max(1, hh)), c); };
-    if (cell.overline) bar(y, t, textColor);
-    if (cell.strikethrough) bar(y + h / 2 - t / 2, t, textColor);
+    if (cell.overline()) bar(y, t, textColor);
+    if (cell.strikethrough()) bar(y + h / 2 - t / 2, t, textColor);
     if (!ul) return;
-    const Color8 c = cell.underlineColored ? cell.underlineColor : textColor;
+    const Color8 c = cell.underlineColored() ? cell.underlineColor : textColor;
     const int base = y + h - 2 * t;
-    if (cell.underline == Underline::Double) {
+    if (cell.underline() == Underline::Double) {
         bar(base - t - std::max(1, t / 2), t, c);
         bar(base, t, c);
         return;
     }
-    if (cell.underline == Underline::Curly) {
+    if (cell.underline() == Underline::Curly) {
         const int amp = std::max(1, t);
         const int period = std::max(4 * scale, 4);
         for (int i = 0; i < w; ++i) {
@@ -405,8 +436,8 @@ void GpuGridRenderer::drawDecorations(std::vector<Instance>& out, const Cell& ce
         }
         return;
     }
-    if (cell.underline == Underline::Dotted || cell.underline == Underline::Dashed) {
-        const int on = cell.underline == Underline::Dotted ? t : 3 * t;
+    if (cell.underline() == Underline::Dotted || cell.underline() == Underline::Dashed) {
+        const int on = cell.underline() == Underline::Dotted ? t : 3 * t;
         const int off = 2 * t;
         for (int i = 0; i < w; i += on + off) {
             const int ww = std::min(on, w - i);
@@ -445,8 +476,8 @@ void GpuGridRenderer::emitRow(const Grid& g, int r, int originX, int originY, in
         const int gw = cellW * (cell.width == 2 ? 2 : 1);
         const int x = originX + c * cellW;
         if (solid) pushSolid(solids_, float(x), float(y), float(gw), float(cellH), cursorColor);
-        const Color8 tint = cell.faint ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
-        if (!(cell.conceal || (hideBlink && cell.blink) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
+        const Color8 tint = cell.faint() ? dimmed(solid ? cell.bg : cell.fg) : (solid ? cell.bg : cell.fg);
+        if (!(cell.conceal() || (hideBlink && cell.blink()) || cell.width == 0 || cell.text.empty() || cell.text == " ")) {
             if (AtlasEntry* ge = glyphEntry(cell)) {
                 Instance i{};
                 i.x = float(x + blitX);
@@ -465,7 +496,7 @@ void GpuGridRenderer::emitRow(const Grid& g, int r, int originX, int originY, in
                 glyphs_.push_back(i);
             }
         }
-        if (cell.width != 0 && !(hideBlink && cell.blink)) drawDecorations(solids_, cell, x, y, gw, cellH, tint);
+        if (cell.width != 0 && !(hideBlink && cell.blink())) drawDecorations(solids_, cell, x, y, gw, cellH, tint);
         if (isCursor && !solid) {
             if (g.cursorHollow) {
                 const int lw = std::max(1, painter_->scale());
@@ -554,12 +585,65 @@ void GpuGridRenderer::paint(const Grid& g, int originX, int originY, Color8 curs
     glUseProgram(prog_);
     glUniform2f(locView_, static_cast<float>(w_), static_cast<float>(h_));
     glUniform1i(locAtlas_, 0);
+    glUniform1i(locAtlasColor_, 1);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texAtlas_);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, texAtlasColor_);
     flush(solids_);
     flush(glyphs_);
     glDisable(GL_BLEND);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+}
+
+bool GpuGridRenderer::scrollScene(int rows, int originY, int cellH, Color8 clear) {
+    if (!ok_ || !texScene_ || !fboScene_ || rows == 0 || cellH <= 0) return false;
+    const int dy = rows * cellH;
+    if (std::abs(dy) >= h_) return false;
+    if (!texScroll_) {
+        glGenTextures(1, &texScroll_);
+        glBindTexture(GL_TEXTURE_2D, texScroll_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w_, h_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glGenFramebuffers(1, &fboScroll_);
+        glBindFramebuffer(GL_FRAMEBUFFER, fboScroll_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texScroll_, 0);
+    }
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glDisable(GL_SCISSOR_TEST);
+    // Copy the whole scene, then blit the overlapping grid band back shifted.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fboScene_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboScroll_);
+    glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
+    glViewport(0, 0, w_, h_);
+    glClearColor(clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, 1.f);
+    const int gridTop = std::max(0, originY);
+    const int gridBot = h_;  // shift through the bottom; newly exposed rows are repainted
+    if (dy > 0) {
+        const int srcY0 = gridTop + dy;
+        const int srcY1 = gridBot;
+        if (srcY1 > srcY0) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fboScroll_);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboScene_);
+            glBlitFramebuffer(0, srcY0, w_, srcY1, 0, gridTop, w_, gridTop + (srcY1 - srcY0), GL_COLOR_BUFFER_BIT,
+                              GL_NEAREST);
+        }
+    } else {
+        const int up = -dy;
+        const int srcY0 = gridTop;
+        const int srcY1 = gridBot - up;
+        if (srcY1 > srcY0) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fboScroll_);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboScene_);
+            glBlitFramebuffer(0, srcY0, w_, srcY1, 0, gridTop + up, w_, gridTop + up + (srcY1 - srcY0),
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+    return true;
 }
 
 }  // namespace lterm

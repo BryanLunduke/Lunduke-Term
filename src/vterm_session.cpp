@@ -39,6 +39,7 @@ struct VtermSession::Ghost {
     GhosttyMouseEvent mouseEv = nullptr;
     GhosttyRenderState render = nullptr;
     GhosttyRenderStateRowIterator rows = nullptr;
+    GhosttyRenderStateRowCells cells = nullptr;
     GhosttyTrackedGridRef anchor = nullptr;
     GhosttyColorRgb pal[256]{};
     long pinLine = LONG_MIN;
@@ -309,6 +310,7 @@ VtermSession::VtermSession(int rows, int cols) : rows_(std::max(1, rows)), cols_
         must(ghostty_mouse_event_new(nullptr, &g_->mouseEv), "ghostty_mouse_event_new");
         must(ghostty_render_state_new(nullptr, &g_->render), "ghostty_render_state_new");
         must(ghostty_render_state_row_iterator_new(nullptr, &g_->rows), "ghostty_render_state_row_iterator_new");
+        must(ghostty_render_state_row_cells_new(nullptr, &g_->cells), "ghostty_render_state_row_cells_new");
         bool track = true;
         ghostty_mouse_encoder_set(g_->mouse, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &track);
         syncMouseEncoder();
@@ -316,6 +318,7 @@ VtermSession::VtermSession(int rows, int cols) : rows_(std::max(1, rows)), cols_
         refreshCursor(false);
     } catch (...) {
         if (g_->anchor) ghostty_tracked_grid_ref_free(g_->anchor);
+        ghostty_render_state_row_cells_free(g_->cells);
         ghostty_render_state_row_iterator_free(g_->rows);
         ghostty_render_state_free(g_->render);
         ghostty_mouse_event_free(g_->mouseEv);
@@ -334,6 +337,7 @@ VtermSession::~VtermSession() {
     if (fd_ >= 0) close(fd_);
     if (!g_) return;
     if (g_->anchor) ghostty_tracked_grid_ref_free(g_->anchor);
+    ghostty_render_state_row_cells_free(g_->cells);
     ghostty_render_state_row_iterator_free(g_->rows);
     ghostty_render_state_free(g_->render);
     ghostty_mouse_event_free(g_->mouseEv);
@@ -1196,7 +1200,7 @@ void VtermSession::noteDirty() {
         return;
     }
     if (dirty != GHOSTTY_RENDER_STATE_DIRTY_PARTIAL) return;
-    if (ghostty_render_state_get(g_->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, g_->rows) != GHOSTTY_SUCCESS) {
+    if (ghostty_render_state_get(g_->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &g_->rows) != GHOSTTY_SUCCESS) {
         viewFull_ = true;
         return;
     }
@@ -1232,7 +1236,6 @@ VtermSession::CellRead VtermSession::readAt(long line, int col) const {
     }
     GhosttyStyle st{};
     ghostty_grid_ref_style(&ref, &st);
-    out.cell.conceal = (st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0;
     for (int i = 0; i < out.n; ++i) {
         char buf[4];
         const int nb = utf8Of(out.cp[i], buf);
@@ -1242,6 +1245,13 @@ VtermSession::CellRead VtermSession::readAt(long line, int col) const {
             for (int b = 0; b < nb; ++b) out.cell.text.pushByte(buf[b]);
         }
     }
+    applyStyle(out.cell, &st);
+    out.cell.width = static_cast<uint8_t>(out.width);
+    return out;
+}
+
+void VtermSession::applyStyle(Cell& cell, const void* style) const {
+    const GhosttyStyle& st = *static_cast<const GhosttyStyle*>(style);
     auto bytes = [](GhosttyStyleColor col, uint8_t& a, uint8_t& b, uint8_t& c) {
         if (col.tag == GHOSTTY_STYLE_COLOR_PALETTE) {
             a = col.value.palette;
@@ -1261,30 +1271,88 @@ VtermSession::CellRead VtermSession::readAt(long line, int col) const {
     Color8 bgc = resolveColor(st.bg_color.tag, br, bg, bb, false);
     const bool inv = ((st.flags & GHOSTTY_STYLE_FLAG_INVERSE) != 0) != reverseVideo();
     if (inv) std::swap(fgc, bgc);
-    out.cell.fg = fgc;
-    out.cell.bg = bgc;
-    out.cell.bold = (st.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0;
-    out.cell.italic = (st.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0;
-    out.cell.faint = (st.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0;
-    out.cell.blink = (st.flags & GHOSTTY_STYLE_FLAG_BLINK) != 0;
-    out.cell.strikethrough = (st.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0;
-    out.cell.overline = (st.flags & GHOSTTY_STYLE_FLAG_OVERLINE) != 0;
+    cell.fg = fgc;
+    cell.bg = bgc;
+    cell.setConceal((st.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) != 0);
+    cell.setBold((st.flags & GHOSTTY_STYLE_FLAG_BOLD) != 0);
+    cell.setItalic((st.flags & GHOSTTY_STYLE_FLAG_ITALIC) != 0);
+    cell.setFaint((st.flags & GHOSTTY_STYLE_FLAG_FAINT) != 0);
+    cell.setBlink((st.flags & GHOSTTY_STYLE_FLAG_BLINK) != 0);
+    cell.setStrikethrough((st.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH) != 0);
+    cell.setOverline((st.flags & GHOSTTY_STYLE_FLAG_OVERLINE) != 0);
     switch (GHOSTTY_STYLE_UNDERLINE(st)) {
-    case GHOSTTY_SGR_UNDERLINE_SINGLE: out.cell.underline = Underline::Single; break;
-    case GHOSTTY_SGR_UNDERLINE_DOUBLE: out.cell.underline = Underline::Double; break;
-    case GHOSTTY_SGR_UNDERLINE_CURLY: out.cell.underline = Underline::Curly; break;
-    case GHOSTTY_SGR_UNDERLINE_DOTTED: out.cell.underline = Underline::Dotted; break;
-    case GHOSTTY_SGR_UNDERLINE_DASHED: out.cell.underline = Underline::Dashed; break;
-    default: out.cell.underline = Underline::None; break;
+    case GHOSTTY_SGR_UNDERLINE_SINGLE: cell.setUnderline(Underline::Single); break;
+    case GHOSTTY_SGR_UNDERLINE_DOUBLE: cell.setUnderline(Underline::Double); break;
+    case GHOSTTY_SGR_UNDERLINE_CURLY: cell.setUnderline(Underline::Curly); break;
+    case GHOSTTY_SGR_UNDERLINE_DOTTED: cell.setUnderline(Underline::Dotted); break;
+    case GHOSTTY_SGR_UNDERLINE_DASHED: cell.setUnderline(Underline::Dashed); break;
+    default: cell.setUnderline(Underline::None); break;
     }
     if (st.underline_color.tag != GHOSTTY_STYLE_COLOR_NONE) {
         uint8_t ur, ug, ub;
         bytes(st.underline_color, ur, ug, ub);
-        out.cell.underlineColored = true;
-        out.cell.underlineColor = resolveColor(st.underline_color.tag, ur, ug, ub, true);
+        cell.setUnderlineColored(true);
+        cell.underlineColor = resolveColor(st.underline_color.tag, ur, ug, ub, true);
+    } else {
+        cell.setUnderlineColored(false);
+        cell.underlineColor = Color8{};
     }
-    out.cell.width = out.width;
-    return out;
+}
+
+bool VtermSession::readLiveRow(int r) const {
+    if (!g_ || !g_->cells || r < 0 || r >= rows_) return false;
+    if (ghostty_render_state_get(g_->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &g_->rows) != GHOSTTY_SUCCESS)
+        return false;
+    int y = 0;
+    bool found = false;
+    while (ghostty_render_state_row_iterator_next(g_->rows)) {
+        if (y == r) {
+            found = true;
+            break;
+        }
+        ++y;
+    }
+    if (!found) return false;
+    if (ghostty_render_state_row_get(g_->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &g_->cells) != GHOSTTY_SUCCESS)
+        return false;
+    int c = 0;
+    while (c < cols_ && ghostty_render_state_row_cells_next(g_->cells)) {
+        Cell cell;
+        GhosttyCell raw = 0;
+        if (ghostty_render_state_row_cells_get(g_->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) ==
+            GHOSTTY_SUCCESS) {
+            GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+            if (wide == GHOSTTY_CELL_WIDE_WIDE) cell.width = 2;
+            else if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) cell.width = 0;
+            else cell.width = 1;
+        }
+        uint8_t utf[64];
+        GhosttyBuffer buf{utf, sizeof utf, 0};
+        GhosttyResult gr =
+            ghostty_render_state_row_cells_get(g_->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf);
+        if (gr == GHOSTTY_OUT_OF_SPACE && buf.len > 0) {
+            std::vector<uint8_t> big(buf.len);
+            buf.ptr = big.data();
+            buf.cap = big.size();
+            gr = ghostty_render_state_row_cells_get(g_->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf);
+            if (gr == GHOSTTY_SUCCESS && buf.len) cell.text.assign(reinterpret_cast<const char*>(big.data()), buf.len);
+        } else if (gr == GHOSTTY_SUCCESS && buf.len) {
+            cell.text.assign(reinterpret_cast<const char*>(utf), buf.len);
+        }
+        GhosttyStyle st{};
+        if (ghostty_render_state_row_cells_get(g_->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &st) ==
+            GHOSTTY_SUCCESS)
+            applyStyle(cell, &st);
+        viewCache_.at(r, c) = std::move(cell);
+        ++c;
+    }
+    for (; c < cols_; ++c) viewCache_.at(r, c) = Cell{};
+    return true;
+}
+
+void VtermSession::cleanRenderState() const {
+    if (g_ && g_->render) ghostty_render_state_clean(g_->render);
 }
 
 void VtermSession::readCacheRow(int r, int off) const {
@@ -1297,6 +1365,11 @@ void VtermSession::readCacheRow(int r, int off) const {
 
 const Grid& VtermSession::filledGrid(int scrollOffset) const {
     pullAppColors();
+    const bool rev = reverseVideo();
+    if (rev != viewReverse_) {
+        viewReverse_ = rev;
+        viewFull_ = true;
+    }
     const bool alt = altScreen();
     int off = 0;
     if (!alt) {
@@ -1359,6 +1432,7 @@ const Grid& VtermSession::filledGrid(int scrollOffset) const {
                     viewCache_.cursorVisible = true;
                     viewCache_.cursorRow = viewRow;
                 }
+                cleanRenderState();
                 return viewCache_;
             }
         } else if (delta != 0) {
@@ -1376,6 +1450,10 @@ const Grid& VtermSession::filledGrid(int scrollOffset) const {
     if (!historyStill) {
         for (int r = 0; r < rows_; ++r) {
             if (partial && !viewDirty_[static_cast<size_t>(r)]) continue;
+            if (off == 0 && readLiveRow(r)) {
+                ++lastFillRowsRead_;
+                continue;
+            }
             readCacheRow(r, off);
             ++lastFillRowsRead_;
         }
@@ -1384,6 +1462,9 @@ const Grid& VtermSession::filledGrid(int scrollOffset) const {
     viewCacheTop_ = top;
     viewCacheOff_ = off;
     if (static_cast<int>(viewDirty_.size()) == rows_) std::fill(viewDirty_.begin(), viewDirty_.end(), 0);
+    // Consume libghostty dirty flags so the next keystroke reports PARTIAL (one row)
+    // instead of leaving the render state at FULL.
+    cleanRenderState();
     uint16_t cx = 0, cy = 0;
     bool vis = true;
     ghostty_terminal_get(g_->vt, GHOSTTY_TERMINAL_DATA_CURSOR_X, &cx);

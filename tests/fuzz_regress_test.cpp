@@ -52,7 +52,7 @@ int main() {
         feed(v, "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;1mE");
         Grid g;
         v.fillGrid(g);
-        CHECK(g.at(0, 0).text == "E" && g.at(0, 0).bold);
+        CHECK(g.at(0, 0).text == "E" && g.at(0, 0).bold());
         // S / M with too many arguments keep working (they take the wrap-snapshot path).
         VtermSession w(4, 10);
         feed(w, "a\r\nb\r\nc\r\nd\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1S");
@@ -263,7 +263,7 @@ int main() {
             for (int c = 0; c < g.cols; ++c)
                 if (g.at(r, c).text == "X") {
                     const Cell& x = g.at(r, c);
-                    CHECK(x.bold && x.italic);
+                    CHECK(x.bold() && x.italic());
                     found = true;
                 }
         CHECK(found);
@@ -297,7 +297,7 @@ int main() {
         feed(v, "\x1b\xc3[1mA");
         Grid g;
         v.fillGrid(g);
-        CHECK(g.at(0, 0).text == "A" && g.at(0, 0).bold);
+        CHECK(g.at(0, 0).text == "A" && g.at(0, 0).bold());
     }
     // F13 (review): escapes with intermediates. The guard ended ESC SP F and ESC # 8 at the
     // second byte and took F / 8 for printed text, so a REP right after (nothing printed in
