@@ -239,8 +239,8 @@ void GlPipeline::releaseSized() {
 }
 
 void GlPipeline::freeSized() {
-    for (unsigned* f : {&fboSrc_, &fboDownPlain_, &fboDown_, &fboBloomB_, &fboBurn_[0], &fboBurn_[1], &fboStatic_, &fboOut_,
-                        &fboFrameBase_, &fboFrameRefl_, &fboFrame_}) {
+    for (unsigned* f : {&fboSrc_, &fboBlit_, &fboDownPlain_, &fboDown_, &fboBloomB_, &fboBurn_[0], &fboBurn_[1], &fboStatic_,
+                        &fboOut_, &fboFrameBase_, &fboFrameRefl_, &fboFrame_}) {
         if (*f) {
             glDeleteFramebuffers(1, f);
             --liveFbo_;
@@ -461,19 +461,30 @@ void GlPipeline::updateSource(const uint8_t* px, int stride, PixelOrder order, f
     haveSource_ = true;
 }
 
-void GlPipeline::updateSourceFromTexture(unsigned srcTex, float timeMs) {
+void GlPipeline::updateSourceFromTexture(unsigned srcTex, float timeMs, int rowBegin, int rowEnd) {
     if (!ok_ || !texSrc_ || !srcTex) return;
+    if (rowEnd < 0 || rowEnd > h_) rowEnd = h_;
+    rowBegin = std::max(0, rowBegin);
+    if (!haveSource_) {
+        rowBegin = 0;
+        rowEnd = h_;
+    }
+    if (rowEnd <= rowBegin) {
+        rowBegin = 0;
+        rowEnd = h_;
+    }
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
-    unsigned srcFbo = 0;
-    glGenFramebuffers(1, &srcFbo);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
+    if (!fboBlit_) {
+        glGenFramebuffers(1, &fboBlit_);
+        ++liveFbo_;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fboBlit_);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboSrc_);
-    glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(0, rowBegin, w_, rowEnd, 0, rowBegin, w_, rowEnd, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
-    glDeleteFramebuffers(1, &srcFbo);
-    updateSource(nullptr, 0, PixelOrder::RGBA, timeMs, 0, -1);
+    updateSource(nullptr, 0, PixelOrder::RGBA, timeMs, rowBegin, rowEnd);
 }
 
 void GlPipeline::render(float timeMs, unsigned fbo, bool flipY) {

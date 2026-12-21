@@ -347,6 +347,8 @@ TerminalWindow::~TerminalWindow() {
     ow.erase(std::remove(ow.begin(), ow.end(), this), ow.end());
     animTimer_.disconnect();
     funTimer_.disconnect();
+    dropSettingsIdle_.disconnect();
+    dropGalleryIdle_.disconnect();
     settings_.reset();
     gallery_.reset();
     if (view_) {
@@ -922,10 +924,26 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
 
 // ---- settings ----
 
+void TerminalWindow::scheduleDropGallery() {
+    dropGalleryIdle_.disconnect();
+    dropGalleryIdle_ = Glib::signal_idle().connect([this] {
+        if (!closing_ && gallery_ && !gallery_->get_visible()) {
+            gallery_.reset();
+            malloc_trim(0);
+        }
+        return false;
+    });
+}
+
 void TerminalWindow::showProfileGallery() {
+    dropGalleryIdle_.disconnect();
     const std::string id = view_ ? view_->profile().id : opts_.profile;
-    if (!gallery_) gallery_ = std::make_unique<ProfileGallery>(*this, id);
-    else gallery_->setCurrent(id);
+    if (!gallery_) {
+        gallery_ = std::make_unique<ProfileGallery>(*this, id);
+        gallery_->signal_hide().connect([this] { scheduleDropGallery(); });
+    } else {
+        gallery_->setCurrent(id);
+    }
     gallery_->onPick = [this](const std::string& pick) {
         if (view_) view_->setProfile(pick);
         opts_.profile = pick;
@@ -981,15 +999,31 @@ bool TerminalWindow::onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
     return true;
 }
 
+void TerminalWindow::scheduleDropSettings() {
+    dropSettingsIdle_.disconnect();
+    dropSettingsIdle_ = Glib::signal_idle().connect([this] {
+        if (!closing_ && settings_ && !settings_->get_visible()) {
+            settings_.reset();
+            malloc_trim(0);
+        }
+        return false;
+    });
+}
+
 void TerminalWindow::showSettings() {
+    dropSettingsIdle_.disconnect();
     TerminalView* v = currentView();
     ViewOptions cur = opts_;
     if (v) {
         cur = v->options();
         cur.profile = v->profile().id;  // Ctrl+Shift+P may have changed it
     }
-    if (!settings_) settings_ = std::make_unique<SettingsDialog>(*this, cur);
-    else settings_->load(cur);
+    if (!settings_) {
+        settings_ = std::make_unique<SettingsDialog>(*this, cur);
+        settings_->signal_hide().connect([this] { scheduleDropSettings(); });
+    } else {
+        settings_->load(cur);
+    }
     settings_->show();
     settings_->present();
 }

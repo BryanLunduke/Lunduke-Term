@@ -54,7 +54,7 @@ public:
                       int rowEnd = -1);
     // Wave 2: the GL path paints the grid into `srcTex` (RGBA8, same size) and feeds that
     // texture straight into the CRT content passes, without a Cairo upload.
-    void updateSourceFromTexture(unsigned srcTex, float timeMs);
+    void updateSourceFromTexture(unsigned srcTex, float timeMs, int rowBegin = 0, int rowEnd = -1);
     // Effects tick into `fbo` (0 = default framebuffer) at (0,0,width,height). flipY for window
     // framebuffers (GtkGLArea); false for the internal FBO that readPixels() reads.
     void render(float timeMs, unsigned fbo, bool flipY);
@@ -97,6 +97,7 @@ private:
     unsigned texSrc_ = 0, texDownPlain_ = 0, texDown_ = 0, texBloomB_ = 0, texBurn_[2] = {0, 0}, texStatic_ = 0,
              texOut_ = 0;
     unsigned fboSrc_ = 0;
+    unsigned fboBlit_ = 0;  // persistent READ framebuffer for updateSourceFromTexture
     unsigned fboDownPlain_ = 0, fboDown_ = 0, fboBloomB_ = 0, fboBurn_[2] = {0, 0}, fboStatic_ = 0, fboOut_ = 0;
     // Bezel (p_.frame): static base + reflection lookup (rendered on resize), composite per content.
     unsigned texFrameBase_ = 0, texFrameRefl_ = 0, texFrame_ = 0;

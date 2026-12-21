@@ -8,6 +8,7 @@
 #include "grid.hpp"
 #include "grid_painter.hpp"
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -35,7 +36,10 @@ public:
     void invalidateAtlas();
 
     // Draws `g` into the scene texture. origin is the grid origin in device pixels.
-    void paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink = false);
+    // `rows` == nullptr paints every row (full clear). Otherwise only rows[r] != 0 are
+    // cleared and re-emitted, matching GridPainter::paintRows.
+    void paint(const Grid& g, int originX, int originY, Color8 cursorColor, Color8 clear, bool hideBlink = false,
+               const std::vector<char>* rows = nullptr);
 
     unsigned sceneTexture() const { return texScene_; }
     unsigned sceneFbo() const { return fboScene_; }
@@ -47,18 +51,26 @@ public:
     // Pack a glyph of size w x h; returns false if the atlas cannot grow further. Tests.
     bool packForTest(int w, int h, AtlasEntry& out);
     static long programsCompiled();
+    // glGetUniformLocation calls made after the program is linked (tests: frames add none).
+    static long uniformLookups();
+    long rowsPainted() const { return rowsPainted_; }
 
 private:
+    // Compact atlas key: CellText stays inline for ordinary cells, so a lookup of a
+    // cached glyph does not allocate a std::string.
     struct Key {
-        std::string text;
+        CellText text;
         uint8_t flags = 0;
         uint8_t width = 1;
         bool operator==(const Key& o) const { return flags == o.flags && width == o.width && text == o.text; }
     };
     struct KeyHash {
         size_t operator()(const Key& k) const {
-            return std::hash<std::string>()(k.text) ^ (static_cast<size_t>(k.flags) << 20) ^
-                   (static_cast<size_t>(k.width) << 24);
+            size_t h = static_cast<size_t>(k.flags) << 20 ^ static_cast<size_t>(k.width) << 24;
+            const char* p = k.text.data();
+            const size_t n = k.text.size();
+            for (size_t i = 0; i < n; ++i) h = h * 16777619u ^ static_cast<unsigned char>(p[i]);
+            return h ^ n;
         }
     };
     struct Instance {
@@ -75,17 +87,25 @@ private:
     void flush(const std::vector<Instance>& inst);
     void pushSolid(std::vector<Instance>& out, float x, float y, float w, float h, Color8 c, float a = 1.f);
     void drawDecorations(std::vector<Instance>& out, const Cell& cell, int x, int y, int gw, int gh, Color8 tint);
+    void emitRow(const Grid& g, int r, int originX, int originY, int cellW, int cellH, int blitX, Color8 cursorColor,
+                 Color8 clear, bool hideBlink);
+    void lookUpUniforms();
+    void ensureInstanceCapacity(size_t count);
 
     bool ok_ = false;
     std::string error_;
     GridPainter* painter_ = nullptr;
     unsigned prog_ = 0, vao_ = 0, vboQuad_ = 0, vboInst_ = 0;
     unsigned texAtlas_ = 0, texScene_ = 0, fboScene_ = 0;
+    int locView_ = -1, locAtlas_ = -1;
     int w_ = 0, h_ = 0;
     int atlasW_ = 0, atlasH_ = 0;
     int shelfX_ = 0, shelfY_ = 0, shelfH_ = 0;
+    size_t instCap_ = 0;
+    long rowsPainted_ = 0;
     std::unordered_map<Key, AtlasEntry, KeyHash> atlas_;
     std::vector<uint8_t> scratch_;
+    std::vector<Instance> solids_, glyphs_;
 };
 
 }  // namespace lterm

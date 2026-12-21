@@ -451,7 +451,21 @@ private:
     bool onProbeTimer();
     bool cpuOutValid_ = false;     // out_ holds the effects output of the current source
 
-    Grid cur_, next_;
+    Grid cur_, next_, raw_;  // raw_: last uncomposed viewport (filledGrid); cur_: composed paint grid
+    std::vector<char> paintRows_;
+    bool gpuPaintFull_ = true;
+    bool blinkPhaseDirty_ = false;
+    bool paintedBlinkOff_ = false;
+    int paintedHoverRow_ = -1, paintedHoverCol0_ = -1, paintedHoverCol1_ = -1;
+    bool paintedSelActive_ = false;
+    SelPos paintedSelStart_{}, paintedSelEnd_{};
+    size_t paintedMatchCount_ = 0;
+    int paintedMatchIndex_ = -1;
+    bool paintedBell_ = false;
+    bool paintedInverse_ = false;
+    void copyGridRow(Grid& dst, const Grid& src, int r);
+    void markPaintRow(int r);
+    void applyRowOverlays(int r, const Grid& src, long top, bool inverse);
     int w_ = 0, h_ = 0;        // device pixels (logical size * scale_)
     int lw_ = 0, lh_ = 0;      // logical allocation
     int scale_ = 1;            // GTK scale factor (HiDPI)
@@ -495,6 +509,11 @@ private:
     bool scrollbarAdjusting_ = false;
     int hoverRow_ = -1, hoverCol0_ = -1, hoverCol1_ = -1;
     std::string hoverUri_;
+    int hoverScanRow_ = -2, hoverScanCol_ = -2;
+    long hoverScanLine_ = -1;
+    unsigned long hoverScanEpoch_ = 0;
+    int hoverScanScroll_ = -1;
+    void invalidateHoverScan();
     std::string contextUri_;
     int contextRow_ = -1, contextCol_ = -1;
     sigc::connection writeWatch_, bellTimer_, blink_, textBlink_, syncTimer_;

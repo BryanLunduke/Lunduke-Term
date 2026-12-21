@@ -381,9 +381,11 @@ void findInChunk(const SearchIndex::Chunk& c, const std::string& q, const Search
         while (line0 < c.text.size()) {
             size_t line1 = c.text.find('\n', line0);
             if (line1 == std::string::npos) line1 = c.text.size();
-            const std::string line = c.text.substr(line0, line1 - line0);
             GMatchInfo* info = nullptr;
-            g_regex_match(re, line.c_str(), static_cast<GRegexMatchFlags>(0), &info);
+            // Match the line in place: pointer + length, no substr copy. ^ / $ stay
+            // anchored to this line because the slice starts at line0 and ends at line1.
+            g_regex_match_full(re, c.text.c_str() + line0, static_cast<gssize>(line1 - line0), 0,
+                               static_cast<GRegexMatchFlags>(0), &info, nullptr);
             while (info && g_match_info_matches(info)) {
                 int s = 0, e = 0;
                 if (g_match_info_fetch_pos(info, 0, &s, &e) && e > s)

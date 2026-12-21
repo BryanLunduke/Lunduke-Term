@@ -186,6 +186,9 @@ private:
     std::unique_ptr<TerminalView> view_;
     std::unique_ptr<SettingsDialog> settings_;
     std::unique_ptr<ProfileGallery> gallery_;
+    sigc::connection dropSettingsIdle_, dropGalleryIdle_;
+    void scheduleDropSettings();
+    void scheduleDropGallery();
     // Menubar items whose state follows the terminal (syncMenus).
     Gtk::CheckMenuItem* miMenubar_ = nullptr;
     Gtk::CheckMenuItem* miEffects_ = nullptr;

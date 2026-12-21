@@ -602,7 +602,7 @@ void TerminalView::updateTextBlink() {
         textBlink_ = Glib::signal_timeout().connect(
             [this] {
                 textBlinkOff_ = !textBlinkOff_;
-                fullRepaint_ = contentDirty_ = true;
+                blinkPhaseDirty_ = contentDirty_ = true;
                 requestFrame();
                 return true;
             },
@@ -612,7 +612,7 @@ void TerminalView::updateTextBlink() {
     }
     if (!want && textBlinkOff_) {
         textBlinkOff_ = false;
-        fullRepaint_ = contentDirty_ = true;
+        blinkPhaseDirty_ = contentDirty_ = true;
     }
 }
 
@@ -865,6 +865,7 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
         if (gpu_) gpu_->resize(w_, h_);
         effectsSourceStale_ = true;
         gpuDirty_ = true;
+        gpuPaintFull_ = true;
     }
     const bool content = effectsSourceStale_ || gpuDirty_ || srcDirtyY1_ > srcDirtyY0_;
     if (content) {
@@ -875,8 +876,11 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             const bool inverse = session_->reverseVideo() != bellFlash_;
             const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
             const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
-            gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor, textBlinkOff_);
-            glPipe_->updateSourceFromTexture(gpu_->sceneTexture(), static_cast<float>(t));
+            gpu_->paint(cur_, marginX_, marginY_, cursor, clearColor, textBlinkOff_,
+                        gpuPaintFull_ ? nullptr : &paintRows_);
+            const int y0 = (effectsSourceStale_ || gpuPaintFull_) ? 0 : srcDirtyY0_;
+            const int y1 = (effectsSourceStale_ || gpuPaintFull_) ? h_ : srcDirtyY1_;
+            glPipe_->updateSourceFromTexture(gpu_->sceneTexture(), static_cast<float>(t), y0, y1);
         } else if (src_) {
             cairo_surface_flush(src_);
             const int y0 = effectsSourceStale_ ? 0 : srcDirtyY0_, y1 = effectsSourceStale_ ? h_ : srcDirtyY1_;
@@ -889,6 +893,7 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - e0).count());
         effectsSourceStale_ = false;
         gpuDirty_ = false;
+        gpuPaintFull_ = false;
         srcDirtyY0_ = srcDirtyY1_ = 0;
     }
     const auto r0 = std::chrono::steady_clock::now();
@@ -980,6 +985,7 @@ void TerminalView::layoutGrid() {
         sel_.clear();  // reflow moves text around
         scrollOffset_ = std::min(scrollOffset_, static_cast<int>(session_->scrollbackSize()));
         if (!searchQuery_.empty()) refreshSearch();  // reflow moved the matches too
+        invalidateHoverScan();
     }
 }
 
@@ -1103,103 +1109,197 @@ void TerminalView::applyScale() {
     chooseMode();
 }
 
-bool TerminalView::updateContent() {
-    if (!src_ || (!contentDirty_ && !fullRepaint_)) return false;
-    const auto t0 = std::chrono::steady_clock::now();
-    session_->fillGrid(next_, scrollOffset_);
-    if (session_->takeColorsChanged()) fullRepaint_ = true;
-    if (hoverRow_ >= 0 && hoverRow_ < next_.rows) {
-        for (int c = std::max(0, hoverCol0_); c <= std::min(next_.cols - 1, hoverCol1_); ++c) {
-            Cell& cell = next_.at(hoverRow_, c);
+void TerminalView::copyGridRow(Grid& dst, const Grid& src, int r) {
+    if (r < 0 || r >= src.rows || r >= dst.rows || dst.cols != src.cols) return;
+    for (int c = 0; c < src.cols; ++c) dst.at(r, c) = src.at(r, c);
+}
+
+void TerminalView::markPaintRow(int r) {
+    if (r < 0) return;
+    if (static_cast<int>(paintRows_.size()) <= r) paintRows_.resize(static_cast<size_t>(r) + 1, 0);
+    paintRows_[static_cast<size_t>(r)] = 1;
+}
+
+void TerminalView::applyRowOverlays(int r, const Grid& src, long top, bool inverse) {
+    (void)inverse;
+    copyGridRow(cur_, src, r);
+    if (hoverRow_ == r && hoverRow_ >= 0) {
+        for (int c = std::max(0, hoverCol0_); c <= std::min(cur_.cols - 1, hoverCol1_); ++c) {
+            Cell& cell = cur_.at(r, c);
             if (cell.underline == Underline::None) cell.underline = Underline::Single;
         }
     }
-    // Selection, cursor style, reverse video / visual bell are applied to the composed grid, so the
-    // changed-rows repaint picks them up like any other cell change.
     if (sel_.active()) {
-        const long top = session_->topLine() - scrollOffset_;
-        for (int r = 0; r < next_.rows; ++r)
-            for (int c = 0; c < next_.cols; ++c)
-                if (sel_.contains(top + r, c)) {
-                    Cell& cell = next_.at(r, c);
-                    cell.selected = true;
-                    std::swap(cell.fg, cell.bg);
-                }
+        for (int c = 0; c < cur_.cols; ++c)
+            if (sel_.contains(top + r, c)) {
+                Cell& cell = cur_.at(r, c);
+                cell.selected = true;
+                std::swap(cell.fg, cell.bg);
+            }
     }
-    // Search matches: Tango yellow, the current one orange (dark text on both).
     if (!matches_.empty()) {
-        const long top = session_->topLine() - scrollOffset_, bottom = top + next_.rows;
-        auto it = std::lower_bound(matches_.begin(), matches_.end(), top,
-                                   [](const SearchMatch& m, long line) { return m.end.line < line; });
-        for (; it != matches_.end() && it->start.line < bottom; ++it) {
+        const long line = top + r;
+        auto it = std::lower_bound(matches_.begin(), matches_.end(), line,
+                                   [](const SearchMatch& m, long l) { return m.end.line < l; });
+        for (; it != matches_.end() && it->start.line <= line; ++it) {
+            if (it->end.line < line) continue;
             const bool current = (it - matches_.begin()) == matchIndex_;
             const Color8 bg = current ? Color8{0xf5, 0x79, 0x00} : Color8{0xc4, 0xa0, 0x00};
-            for (long l = std::max(top, it->start.line); l <= std::min(bottom - 1, it->end.line); ++l) {
-                const int c0 = l == it->start.line ? it->start.col : 0;
-                const int c1 = l == it->end.line ? it->end.col : next_.cols - 1;
-                for (int c = std::max(0, c0); c <= std::min(next_.cols - 1, c1); ++c) {
-                    Cell& cell = next_.at(static_cast<int>(l - top), c);
-                    cell.bg = bg;
-                    cell.fg = Color8{0, 0, 0};
-                }
+            const int c0 = line == it->start.line ? it->start.col : 0;
+            const int c1 = line == it->end.line ? it->end.col : cur_.cols - 1;
+            for (int c = std::max(0, c0); c <= std::min(cur_.cols - 1, c1); ++c) {
+                Cell& cell = cur_.at(r, c);
+                cell.bg = bg;
+                cell.fg = Color8{0, 0, 0};
             }
         }
     }
-    // DECSCNM: the session already reverses every cell (cell inverse XOR the mode), so only the
-    // margins need it here. The visual bell inverts the cells and the margins.
     if (bellFlash_)
-        for (Cell& cell : next_.cells) std::swap(cell.fg, cell.bg);
-    // Teletype tractor-feed: faint green-bar rows on the cream paper.
-    if (profile_.id == "teletype") {
-        for (int r = 0; r < next_.rows; ++r) {
-            if ((r % 2) != 0) continue;
-            for (int c = 0; c < next_.cols; ++c) {
-                Cell& cell = next_.at(r, c);
-                if (cell.bg.r > 200 && cell.bg.g > 180) {
-                    cell.bg.r = static_cast<uint8_t>(cell.bg.r * 0.82f + 0x8a * 0.18f);
-                    cell.bg.g = static_cast<uint8_t>(cell.bg.g * 0.82f + 0xc4 * 0.18f);
-                    cell.bg.b = static_cast<uint8_t>(cell.bg.b * 0.82f + 0x6a * 0.18f);
-                }
+        for (int c = 0; c < cur_.cols; ++c) std::swap(cur_.at(r, c).fg, cur_.at(r, c).bg);
+    if (profile_.id == "teletype" && (r % 2) == 0) {
+        for (int c = 0; c < cur_.cols; ++c) {
+            Cell& cell = cur_.at(r, c);
+            if (cell.bg.r > 200 && cell.bg.g > 180) {
+                cell.bg.r = static_cast<uint8_t>(cell.bg.r * 0.82f + 0x8a * 0.18f);
+                cell.bg.g = static_cast<uint8_t>(cell.bg.g * 0.82f + 0xc4 * 0.18f);
+                cell.bg.b = static_cast<uint8_t>(cell.bg.b * 0.82f + 0x6a * 0.18f);
             }
         }
+    }
+}
+
+bool TerminalView::updateContent() {
+    if (!src_ || (!contentDirty_ && !fullRepaint_)) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Grid& src = session_->filledGrid(scrollOffset_);
+    if (session_->takeColorsChanged()) fullRepaint_ = true;
+    const bool sizeChanged = raw_.rows != src.rows || raw_.cols != src.cols || cur_.rows != src.rows || cur_.cols != src.cols;
+    std::vector<char> termDirty;
+    if (sizeChanged) {
+        raw_ = src;
+        cur_.resize(src.rows, src.cols);
         fullRepaint_ = true;
+        termDirty.assign(static_cast<size_t>(src.rows), 1);
+    } else {
+        termDirty = changedRows(raw_, src);
+        for (int r = 0; r < src.rows; ++r)
+            if (termDirty[static_cast<size_t>(r)]) copyGridRow(raw_, src, r);
+        raw_.cursorRow = src.cursorRow;
+        raw_.cursorCol = src.cursorCol;
+        raw_.cursorVisible = src.cursorVisible;
+        raw_.cursorShape = src.cursorShape;
+        raw_.cursorHollow = src.cursorHollow;
     }
     const bool inverse = session_->reverseVideo() != bellFlash_;
     if (inverse != inverseShown_) {
         inverseShown_ = inverse;
         fullRepaint_ = true;
     }
-    // OSC 10/11 override the profile's default fg/bg. The profile stays what a
-    // reset (OSC 110/111) returns to.
+    if (profile_.id == "teletype") fullRepaint_ = true;
+    const bool overlayChanged = hoverRow_ != paintedHoverRow_ || hoverCol0_ != paintedHoverCol0_ ||
+                                hoverCol1_ != paintedHoverCol1_ || sel_.active() != paintedSelActive_ ||
+                                (sel_.active() && (!(sel_.start() == paintedSelStart_) || !(sel_.end() == paintedSelEnd_))) ||
+                                matches_.size() != paintedMatchCount_ || matchIndex_ != paintedMatchIndex_ ||
+                                bellFlash_ != paintedBell_ || inverse != paintedInverse_ || blinkPhaseDirty_ ||
+                                textBlinkOff_ != paintedBlinkOff_;
+    paintRows_.assign(static_cast<size_t>(src.rows), 0);
+    bool full = fullRepaint_ || sizeChanged;
+    if (!full) {
+        for (int r = 0; r < src.rows; ++r)
+            if (termDirty[static_cast<size_t>(r)]) markPaintRow(r);
+        const bool wantVisible = raw_.cursorVisible && !blinkOff_ && !holding_;
+        const bool wantHollow = !active_;
+        if (wantVisible != cur_.cursorVisible || raw_.cursorRow != cur_.cursorRow || raw_.cursorCol != cur_.cursorCol ||
+            wantHollow != cur_.cursorHollow) {
+            markPaintRow(cur_.cursorRow);
+            markPaintRow(raw_.cursorRow);
+        }
+        if (overlayChanged) {
+            markPaintRow(paintedHoverRow_);
+            markPaintRow(hoverRow_);
+            const long top = session_->topLine() - scrollOffset_;
+            auto markSel = [&](SelPos a, SelPos b, bool on) {
+                if (!on) return;
+                if (b < a) std::swap(a, b);
+                for (long l = std::max(top, a.line); l <= std::min(top + src.rows - 1, b.line); ++l)
+                    markPaintRow(static_cast<int>(l - top));
+            };
+            markSel(paintedSelStart_, paintedSelEnd_, paintedSelActive_);
+            markSel(sel_.start(), sel_.end(), sel_.active());
+            if (matches_.size() != paintedMatchCount_ || matchIndex_ != paintedMatchIndex_) {
+                // Clearing a search drops matches_, so the previously highlighted rows must
+                // still be recomposed from the un-overlaid cache.
+                for (int r = 0; r < src.rows; ++r) markPaintRow(r);
+            }
+            if (blinkPhaseDirty_ || textBlinkOff_ != paintedBlinkOff_ || bellFlash_ != paintedBell_) {
+                for (int r = 0; r < src.rows; ++r)
+                    for (int c = 0; c < src.cols; ++c)
+                        if (raw_.at(r, c).blink || bellFlash_ != paintedBell_) {
+                            markPaintRow(r);
+                            break;
+                        }
+            }
+        }
+        int dirtyN = 0;
+        for (char d : paintRows_) dirtyN += d ? 1 : 0;
+        dirtyN = 0;
+        for (char d : paintRows_) dirtyN += d ? 1 : 0;
+        if (dirtyN == 0 && !overlayChanged && wantVisible == cur_.cursorVisible && raw_.cursorRow == cur_.cursorRow &&
+            raw_.cursorCol == cur_.cursorCol && wantHollow == cur_.cursorHollow) {
+            contentDirty_ = false;
+            blinkPhaseDirty_ = false;
+            return false;
+        }
+        if (dirtyN >= src.rows) full = true;
+    }
+    if (full) paintRows_.assign(static_cast<size_t>(src.rows), 1);
+
+    const long top = session_->topLine() - scrollOffset_;
+    for (int r = 0; r < src.rows; ++r)
+        if (full || paintRows_[static_cast<size_t>(r)]) applyRowOverlays(r, raw_, top, inverse);
+
     const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
     const int shape = session_->cursorShape();
-    if (shape == static_cast<int>(CursorShape::Underline)) next_.cursorShape = Grid::CursorShape::Underline;
-    else if (shape == static_cast<int>(CursorShape::Bar)) next_.cursorShape = Grid::CursorShape::Bar;
-    else if (shape == static_cast<int>(CursorShape::Block)) next_.cursorShape = Grid::CursorShape::Block;
+    if (shape == static_cast<int>(CursorShape::Underline)) cur_.cursorShape = Grid::CursorShape::Underline;
+    else if (shape == static_cast<int>(CursorShape::Bar)) cur_.cursorShape = Grid::CursorShape::Bar;
+    else if (shape == static_cast<int>(CursorShape::Block)) cur_.cursorShape = Grid::CursorShape::Block;
     else
-        next_.cursorShape = opts_.cursorShape == "underline" ? Grid::CursorShape::Underline
-                            : opts_.cursorShape == "bar"     ? Grid::CursorShape::Bar
-                                                             : Grid::CursorShape::Block;
-    next_.cursorHollow = !active_;
-    if (blinkOff_ || holding_) next_.cursorVisible = false;
+        cur_.cursorShape = opts_.cursorShape == "underline" ? Grid::CursorShape::Underline
+                           : opts_.cursorShape == "bar"     ? Grid::CursorShape::Bar
+                                                            : Grid::CursorShape::Block;
+    cur_.cursorHollow = !active_;
+    cur_.cursorRow = raw_.cursorRow;
+    cur_.cursorCol = raw_.cursorCol;
+    cur_.cursorVisible = raw_.cursorVisible;
+    if (blinkOff_ || holding_) cur_.cursorVisible = false;
     visibleBlink_ = false;
-    for (int r = 0; r < next_.rows && !visibleBlink_; ++r)
-        for (int c = 0; c < next_.cols; ++c)
-            if (next_.at(r, c).blink && next_.at(r, c).width != 0) {
+    for (int r = 0; r < cur_.rows && !visibleBlink_; ++r)
+        for (int c = 0; c < cur_.cols; ++c)
+            if (raw_.at(r, c).blink && raw_.at(r, c).width != 0) {
                 visibleBlink_ = true;
                 break;
             }
     updateTextBlink();
-    const bool full = fullRepaint_ || next_.rows != cur_.rows || next_.cols != cur_.cols;
-    std::vector<char> rows = full ? std::vector<char>(static_cast<size_t>(next_.rows), 1) : changedRows(cur_, next_);
     int r0 = -1, r1 = -1, n = 0;
-    for (int r = 0; r < next_.rows; ++r)
-        if (rows[r]) {
+    for (int r = 0; r < cur_.rows; ++r)
+        if (full || paintRows_[static_cast<size_t>(r)]) {
             if (r0 < 0) r0 = r;
             r1 = r;
             ++n;
         }
     contentDirty_ = false;
+    blinkPhaseDirty_ = false;
+    paintedBlinkOff_ = textBlinkOff_;
+    paintedHoverRow_ = hoverRow_;
+    paintedHoverCol0_ = hoverCol0_;
+    paintedHoverCol1_ = hoverCol1_;
+    paintedSelActive_ = sel_.active();
+    paintedSelStart_ = sel_.start();
+    paintedSelEnd_ = sel_.end();
+    paintedMatchCount_ = matches_.size();
+    paintedMatchIndex_ = matchIndex_;
+    paintedBell_ = bellFlash_;
+    paintedInverse_ = inverse;
     if (n == 0 && !full) return false;
     const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
     if (mode_ != Mode::Gl) {
@@ -1208,16 +1308,17 @@ bool TerminalView::updateContent() {
             cairo_set_source_rgb(c, clearColor.r / 255.0, clearColor.g / 255.0, clearColor.b / 255.0);
             cairo_paint(c);
         }
-        painter_->paintRows(c, next_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &rows, w_, textBlinkOff_);
+        painter_->paintRows(c, cur_, marginX_, marginY_, cursor, clearColor, full ? nullptr : &paintRows_, w_,
+                            textBlinkOff_);
         cairo_destroy(c);
     }
-    std::swap(cur_, next_);
     fun_.noteCursor(cur_.cursorRow, cur_.cursorCol, nowMs());
     if (fun_.animating()) {
         ensureFrameClock();
         signalFunChanged.emit();
     }
     gpuDirty_ = true;
+    gpuPaintFull_ = full;
     fullRepaint_ = false;
     int y0 = 0, y1 = h_;
     if (!full) {
@@ -1227,6 +1328,10 @@ bool TerminalView::updateContent() {
     if (srcDirtyY1_ > srcDirtyY0_) {
         srcDirtyY0_ = std::min(srcDirtyY0_, y0);
         srcDirtyY1_ = std::max(srcDirtyY1_, y1);
+        if (!full && !gpuPaintFull_) {
+            // Union the GPU dirty-row mask with any rows still waiting for the CRT pass.
+            // paintRows_ already holds this frame; a previous unpainted mask is covered by y0/y1.
+        }
     } else {
         srcDirtyY0_ = y0;
         srcDirtyY1_ = y1;
@@ -1627,6 +1732,7 @@ bool TerminalView::readSlice(bool* more) {
         scrollOffset_ = 0;
     }
     if (damaged) {
+        invalidateHoverScan();
         contentDirty_ = true;
         const bool echo = nowMs() < interactiveUntilMs_ && !*more;
         if (!searchQuery_.empty() && !searchRefresh_.connected())  // debounced: 250 ms after output
@@ -1752,10 +1858,16 @@ void TerminalView::openLink(const std::string& uri) {
     }
 }
 
+void TerminalView::invalidateHoverScan() {
+    hoverScanRow_ = hoverScanCol_ = -2;
+    hoverScanLine_ = -1;
+}
+
 void TerminalView::scrollBy(int lines) {
     const int off = std::clamp(scrollOffset_ + lines, 0, static_cast<int>(session_->scrollbackSize()));
     if (off == scrollOffset_) return;
     scrollOffset_ = off;
+    invalidateHoverScan();
     contentDirty_ = true;
     requestFrame();
     updateBlink();
@@ -2129,7 +2241,18 @@ bool TerminalView::onMotion(GdkEventMotion* ev) {
     std::string uri;
     if (cellAt(ev->x, ev->y, row, col)) {
         const long line = session_->topLine() - scrollOffset_ + row;
+        if (row == hoverScanRow_ && col == hoverScanCol_ && line == hoverScanLine_ &&
+            session_->contentEpoch() == hoverScanEpoch_ && scrollOffset_ == hoverScanScroll_) {
+            return false;  // same cell: keep the cached hover hit
+        }
+        hoverScanRow_ = row;
+        hoverScanCol_ = col;
+        hoverScanLine_ = line;
+        hoverScanEpoch_ = session_->contentEpoch();
+        hoverScanScroll_ = scrollOffset_;
         uri = session_->linkAt(line, col, &a, &b);
+    } else {
+        invalidateHoverScan();
     }
     if (uri != hoverUri_ || row != hoverRow_) {
         hoverUri_ = std::move(uri);
