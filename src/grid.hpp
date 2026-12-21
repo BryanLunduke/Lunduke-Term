@@ -277,15 +277,28 @@ inline int viewportShiftRows(const Grid& before, const Grid& after) {
             if (before.at(br, c) != after.at(ar, c)) return false;
         return true;
     };
+    // Identical rows match every candidate shift, including n=1. That is not a scroll:
+    // a still viewport of blank (or otherwise uniform) lines must report 0.
+    bool identical = true;
+    for (int r = 0; r < after.rows && identical; ++r)
+        if (!sameRow(r, r)) identical = false;
+    if (identical) return 0;
     for (int n = 1; n < after.rows; ++n) {
         bool up = true;
-        for (int r = 0; r < after.rows - n && up; ++r)
+        bool moved = false;
+        for (int r = 0; r < after.rows - n && up; ++r) {
             if (!sameRow(r + n, r)) up = false;
-        if (up) return n;
+            else if (!sameRow(r, r)) moved = true;
+        }
+        // Blank padding matches every shift. Require at least one row that actually moved.
+        if (up && moved) return n;
         bool down = true;
-        for (int r = n; r < after.rows && down; ++r)
+        moved = false;
+        for (int r = n; r < after.rows && down; ++r) {
             if (!sameRow(r - n, r)) down = false;
-        if (down) return -n;
+            else if (!sameRow(r, r)) moved = true;
+        }
+        if (down && moved) return -n;
     }
     return 0;
 }

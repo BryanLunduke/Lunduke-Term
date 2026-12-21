@@ -68,6 +68,7 @@ struct EffectParams {
 
     // True when the picture changes on its own (noise, flicker, jitter, sync, glowing line),
     // i.e. the view needs an effects tick even when the terminal content is unchanged.
+    // Burn-in is excluded: it only ticks until the ghost fades (burnInFadeMs), then idle.
     bool animated() const {
         return staticNoise > 0 || flickering > 0 || jitter > 0 || horizontalSync > 0 || glowingLine > 0;
     }

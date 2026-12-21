@@ -898,7 +898,8 @@ bool TerminalView::onGlRender(const Glib::RefPtr<Gdk::GLContext>&) {
             const Color8 clearColor = inverse ? session_->foregroundColor() : session_->backgroundColor();
             const Color8 cursor = inverse ? session_->backgroundColor() : session_->cursorColor();
             if (pendingGpuScroll_ != 0 && !gpuPaintFull_) {
-                gpu_->scrollScene(pendingGpuScroll_, marginY_, painter_->cellHeight(), clearColor);
+                const int gridH = (session_ ? session_->rows() : 0) * painter_->cellHeight();
+                gpu_->scrollScene(pendingGpuScroll_, marginY_, painter_->cellHeight(), clearColor, gridH);
                 pendingGpuScroll_ = 0;
             } else {
                 pendingGpuScroll_ = 0;
@@ -1234,6 +1235,17 @@ bool TerminalView::updateContent() {
     if (mode_ != Mode::Gl) ensureSrcSurface();
     if ((mode_ != Mode::Gl && !src_) || (!contentDirty_ && !fullRepaint_)) return false;
     const auto t0 = std::chrono::steady_clock::now();
+    // GPU paint is deferred to onGlRender. Hold any unconsumed dirty mask / scroll so a
+    // later updateContent cannot drop rows that are still waiting for that paint.
+    const bool gpuHold = mode_ == Mode::Gl && gpuDirty_;
+    std::vector<char> heldPaintRows;
+    bool heldGpuFull = false;
+    int heldGpuScroll = 0;
+    if (gpuHold) {
+        heldPaintRows = paintRows_;
+        heldGpuFull = gpuPaintFull_;
+        heldGpuScroll = pendingGpuScroll_;
+    }
     const Grid& src = session_->filledGrid(scrollOffset_);
     if (session_->takeColorsChanged()) fullRepaint_ = true;
     const bool sizeChanged = raw_.rows != src.rows || raw_.cols != src.cols || cur_.rows != src.rows || cur_.cols != src.cols;
@@ -1312,6 +1324,11 @@ bool TerminalView::updateContent() {
             raw_.cursorCol == cur_.cursorCol && wantHollow == cur_.cursorHollow) {
             contentDirty_ = false;
             blinkPhaseDirty_ = false;
+            if (gpuHold) {
+                paintRows_ = std::move(heldPaintRows);
+                gpuPaintFull_ = heldGpuFull;
+                pendingGpuScroll_ = heldGpuScroll;
+            }
             return false;
         }
         if (dirtyN >= src.rows && shiftRows == 0) full = true;
@@ -1404,6 +1421,28 @@ bool TerminalView::updateContent() {
     if (fun_.animating()) {
         ensureFrameClock();
         signalFunChanged.emit();
+    }
+    if (gpuHold) {
+        const bool sizeMismatch = heldPaintRows.size() != paintRows_.size();
+        if (heldGpuFull || full || heldGpuScroll != 0 || pendingGpuScroll_ != 0 || sizeMismatch) {
+            // Scroll plus a later dirty cannot be composed against an unshifted scene.
+            full = true;
+            scrolled = false;
+            pendingGpuScroll_ = 0;
+            paintRows_.assign(static_cast<size_t>(src.rows), 1);
+        } else {
+            for (size_t i = 0; i < paintRows_.size(); ++i)
+                if (heldPaintRows[i]) paintRows_[i] = 1;
+            r0 = -1;
+            r1 = -1;
+            n = 0;
+            for (int r = 0; r < cur_.rows; ++r)
+                if (paintRows_[static_cast<size_t>(r)]) {
+                    if (r0 < 0) r0 = r;
+                    r1 = r;
+                    ++n;
+                }
+        }
     }
     gpuDirty_ = true;
     gpuPaintFull_ = full;

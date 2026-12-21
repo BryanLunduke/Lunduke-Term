@@ -180,6 +180,20 @@ public:
     void testButton(bool press, int button, double x, double y, guint state = 0);
     void testMotion(double x, double y, guint state);
     bool testKey(GdkEventKey* ev) { return onKey(ev); }  // a key press as GTK would deliver it
+    // Tests: content update without presenting, and the GPU dirty mask still waiting for paint.
+    bool updateContentForTest() {
+        contentDirty_ = true;
+        return updateContent();
+    }
+    const std::vector<char>& paintRowsForTest() const { return paintRows_; }
+    bool gpuPaintFullForTest() const { return gpuPaintFull_; }
+    bool gpuDirtyForTest() const { return gpuDirty_; }
+    void queueGlRenderForTest() {
+        if (gl_) {
+            gl_->queue_render();
+            gl_->queue_draw();
+        }
+    }
     long imCommits() const { return imCommits_; }
     bool bezelActive() const { return frameActive(); }
     int marginX() const { return marginX_; }

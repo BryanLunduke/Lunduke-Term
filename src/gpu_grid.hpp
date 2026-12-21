@@ -52,8 +52,10 @@ public:
     unsigned colorAtlasTexture() const { return texAtlasColor_; }
     bool atlasIsR8() const { return true; }
     // Shift the scene by `rows` cell rows (positive: content moves up). Uses a scratch
-    // texture so overlapping blits stay defined. Returns false if the scene is missing.
-    bool scrollScene(int rows, int originY, int cellH, Color8 clear);
+    // texture so overlapping blits stay defined. `gridH` is the grid band height in
+    // device pixels (rows * cellH); only that band is shifted so HiDPI margins stay put.
+    // Returns false if the scene is missing.
+    bool scrollScene(int rows, int originY, int cellH, Color8 clear, int gridH);
     // Pack a glyph of size w x h; returns false if the atlas cannot grow further. Tests.
     bool packForTest(int w, int h, AtlasEntry& out);
     static long programsCompiled();
@@ -88,6 +90,7 @@ private:
 
     unsigned compile(const char* vs, const char* fs);
     bool ensureAtlas(int needW, int needH);
+    void rescaleQueuedGlyphUVs(int oldW, int oldH);
     AtlasEntry* glyphEntry(const Cell& cell);
     void uploadAtlasRect(int x, int y, int w, int h, bool colour, const uint8_t* px, int stride);
     void allocAtlasTextures(int w, int h);
@@ -109,6 +112,7 @@ private:
     int w_ = 0, h_ = 0;
     int atlasW_ = 0, atlasH_ = 0;
     int shelfX_ = 0, shelfY_ = 0, shelfH_ = 0;
+    bool atlasResetDuringPaint_ = false;
     size_t instCap_ = 0;
     long rowsPainted_ = 0;
     std::unordered_map<Key, AtlasEntry, KeyHash> atlas_;
