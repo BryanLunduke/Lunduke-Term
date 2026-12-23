@@ -1,3 +1,23 @@
+lunduke-terminal (1.1.0-5) unstable; urgency=medium
+
+  * Restyle the settings dialog like Command Center, live-reload
+    settings.ini when it changes, and add a Command Center link (PR #23).
+  * Update the VT engine to libghostty-vt 1.1.0, cut memory use, and add
+    everyday terminal actions (PR #24).
+  * Faster rendering: instant echo, frame-clock redraws, a GPU glyph
+    atlas and faster scrollback (PR #25). Further performance rounds cut
+    Release size, dirty-row and flood paints, CRT memory and idle memory
+    (PR #30, PR #31).
+  * Optional retro audio, degauss, trails, a profile gallery and classic
+    presets (PR #26).
+  * Return keyboard focus to the terminal after menu-driven CRT Effects
+    or profile changes (PR #27, LCOS#220).
+  * QA and review fixes for resize, search, audio, gallery, hangup, idle,
+    GL reuse, exit status, blink, GPU paint, HiDPI scroll, burn-in and
+    dirty rows (PR #28, PR #29, PR #32).
+
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 22 Dec 2026 20:30:00 -0600
+
 lunduke-terminal (1.1.0-4) unstable; urgency=medium
 
   * One terminal per window. Tabs, the tab bar and the tab keys are gone;
