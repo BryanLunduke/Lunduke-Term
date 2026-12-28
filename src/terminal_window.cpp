@@ -17,7 +17,10 @@
 #endif
 #include <unistd.h>
 
+#include <fontconfig/fontconfig.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -154,14 +157,73 @@ void stableWorkArea(int& w, int& h) {
 }
 }  // namespace
 
-LaunchGrid launchGrid(const Profile& profile, const std::string& family, int fontPx, bool effectsOn, int scale) {
+namespace {
+// 1.1.0-7: pixel fonts (bitmap strikes, or outline "pixel" fonts drawn on a fixed grid) are only
+// crisp at whole multiples of that grid, so the screen clamp shrinks them in whole divisions.
+bool pixelFontFamily(const std::string& family) {
+    std::string f = family;
+    if (f.size() >= 2 && f.front() == '"' && f.back() == '"') f = f.substr(1, f.size() - 2);
+    std::string lower;
+    for (unsigned char c : f) lower += static_cast<char>(std::tolower(c));
+    static const char* const kPixel[] = {"c-64", "atari800", "atari", "amiga", "terminus", "proggytiny",
+                                         "proggytinytt", "proggyclean", "proggysquare"};
+    for (const char* p : kPixel)
+        if (lower == p) return true;
+    if (lower.rfind("px ", 0) == 0 || lower.rfind("pxplus ", 0) == 0 || lower.rfind("px437 ", 0) == 0) return true;
+    // Bitmap strikes (fonts-terminus-otb and friends) are pixel fonts whatever they are called.
+    FcPattern* pat = FcPatternCreate();
+    if (!pat) return false;
+    FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(f.c_str()));
+    FcConfigSubstitute(nullptr, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res = FcResultNoMatch;
+    FcPattern* m = FcFontMatch(nullptr, pat, &res);
+    bool bitmap = false;
+    if (m) {
+        FcBool outline = FcTrue;
+        FcChar8* got = nullptr;
+        // Only trust the answer when fontconfig really found this family.
+        if (FcPatternGetString(m, FC_FAMILY, 0, &got) == FcResultMatch && got) {
+            std::string g = reinterpret_cast<const char*>(got), gl;
+            for (unsigned char c : g) gl += static_cast<char>(std::tolower(c));
+            if (gl == lower && FcPatternGetBool(m, FC_OUTLINE, 0, &outline) == FcResultMatch) bitmap = !outline;
+        }
+        FcPatternDestroy(m);
+    }
+    FcPatternDestroy(pat);
+    return bitmap;
+}
+}  // namespace
+
+LaunchChrome launchChrome(int menubarPx) {
+    LaunchChrome c;
+    c.menubarPx = menubarPx < 0 ? kMenubarAllowancePx : menubarPx;
+    return c;
+}
+
+LaunchGrid launchGrid(const Profile& profile, const std::string& family, int fontPx, bool effectsOn, int scale,
+                      const LaunchChrome& chrome) {
     const int s = std::max(1, scale);
     int px = fontPx;
     if (px < 1) px = profile.fontPx > 0 ? profile.fontPx : 16;
     const std::string face = family.empty() ? std::string("Monospace") : family;
     GridPainter painter(face, px, s);
+    int workW = 0, workH = 0;
+    stableWorkArea(workW, workH);
+    // 1.1.0-7: the limit is for the terminal area, so take the chrome around it off the work
+    // area first: the menubar above it, the WM titlebar and borders around the window, and a
+    // so a new window never fills the screen edge to edge.
     int maxW = 0, maxH = 0;
-    stableWorkArea(maxW, maxH);
+    if (workW > 0 && workH > 0) {
+        const int menu = std::max(0, chrome.menubarPx);
+        const int byChromeW = workW - chrome.frameWPx - chrome.marginPx;
+        const int byChromeH = workH - menu - chrome.frameHPx - chrome.marginPx;
+        const int comfortW = workW * chrome.comfortPercent / 100 - chrome.frameWPx;
+        const int comfortH = workH * chrome.comfortPercent / 100 - chrome.frameHPx - menu;
+        maxW = std::max(1, std::min(byChromeW, comfortW));
+        maxH = std::max(1, std::min(byChromeH, comfortH));
+    }
+    const bool pixelFont = pixelFontFamily(face);
     LaunchGrid out;
     out.cols = profile.termCols > 0 ? profile.termCols : kDefaultCols;
     out.rows = profile.termRows > 0 ? profile.termRows : kDefaultRows;
@@ -176,7 +238,8 @@ LaunchGrid launchGrid(const Profile& profile, const std::string& family, int fon
         inset = static_cast<int>(std::ceil(profile.fx.frameSize));
     for (int n = 0; n < 4; ++n) {
         const CellBox box = fitCellBox(painter.cellWidth(), painter.cellHeight(), s, out.cols, out.rows,
-                                       profile.marginMinPx, profile.marginFrac, inset, profile.crtAspect, maxW, maxH);
+                                       profile.marginMinPx, profile.marginFrac, inset, profile.crtAspect, maxW, maxH,
+                                       pixelFont);
         out.cellW = box.cellW;
         out.cellH = box.cellH;
         out.window = windowSizeForGrid(out.cols, out.rows, box.cellW, box.cellH, s, profile.marginMinPx,
@@ -208,7 +271,13 @@ WindowSize defaultWindowSize(const ViewOptions& opts) {
     if (opts.fontScale > 0 && opts.fontScale != 1.0) px = std::max(4, static_cast<int>(std::lround(px * opts.fontScale)));
     // Scale 1: set_default_size is in logical pixels. The view asks for the same grid at its
     // own GDK scale, so the rows and columns do not change on a HiDPI monitor.
-    return launchGrid(profile, pick.family, px, effectsOn, 1).window;
+    return launchGrid(profile, pick.family, px, effectsOn, 1, launchChrome(opts.menubar ? -1 : 0)).window;
+}
+
+WindowSize defaultClientSize(const ViewOptions& opts, int menubarPx) {
+    WindowSize s = defaultWindowSize(opts);
+    s.height += std::max(0, menubarPx);
+    return s;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -350,6 +419,7 @@ TerminalWindow::~TerminalWindow() {
     animTimer_.disconnect();
     funTimer_.disconnect();
     resizeHudTimer_.disconnect();
+    hudUnsuppress_.disconnect();
     dropSettingsIdle_.disconnect();
     dropGalleryIdle_.disconnect();
     settings_.reset();
@@ -394,6 +464,7 @@ TerminalView* TerminalWindow::start() {
     v->signalStateChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
     v->signalFunChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncFunOverlay));
     v->signalGridResized.connect(sigc::mem_fun(*this, &TerminalWindow::onGridResized));
+    v->signalProfileSwitched.connect(sigc::mem_fun(*this, &TerminalWindow::onProfileSwitched));
     v->isMenubarShown = [this] { return menubarShown(); };
     v->isFullscreen = [this] { return fullscreen_; };
     startSettingsMonitor();
@@ -1011,6 +1082,7 @@ void TerminalWindow::onGridResized(int cols, int rows) {
     resizeHudRows_ = rows;
     resizeHudVisible_ = true;
     resizeHudTimer_.disconnect();
+    hudUnsuppress_.disconnect();
     resizeHudTimer_ = Glib::signal_timeout().connect(
         [this] {
             resizeHudVisible_ = false;
@@ -1971,6 +2043,71 @@ void TerminalWindow::reloadFromDisk() {
         settings_->load(cur);
     }
     syncMenus();
+}
+
+
+
+// ---------------------------------------------------------------------------------------------
+// 1.1.0-7: preset switches resize the window to the new preset's default size.
+
+void TerminalWindow::noteProgrammaticSize(int w, int h) {
+    progW_ = w;
+    progH_ = h;
+    progAtUs_ = g_get_monotonic_time();
+}
+
+bool TerminalWindow::on_configure_event(GdkEventConfigure* ev) {
+    const bool first = !sizeSeen_;
+    const bool changed = !first && (ev->width != lastW_ || ev->height != lastH_);
+    sizeSeen_ = true;
+    lastW_ = ev->width;
+    lastH_ = ev->height;
+    bool ours = false;
+    if (changed && progW_ > 0) {
+        if (ev->width == progW_ && ev->height == progH_) {
+            progW_ = progH_ = 0;  // our resize arrived
+            ours = true;
+        } else if (g_get_monotonic_time() - progAtUs_ > 1500 * 1000) {
+            progW_ = progH_ = 0;  // our resize never arrived as asked; judge this one normally
+        } else {
+            return Gtk::Window::on_configure_event(ev);  // intermediate step of our resize
+        }
+    }
+    if (changed && !ours && progW_ == 0 && get_mapped()) {
+        // Not a size we asked for. Maximize / fullscreen / tile states are tracked separately.
+        const bool special = is_maximized() || fullscreen_;
+        if (!special) userSized_ = true;
+    }
+    return Gtk::Window::on_configure_event(ev);
+}
+
+void TerminalWindow::onProfileSwitched() {
+    if (!view_) return;
+    auto unsuppressLater = [this] {
+        hudUnsuppress_.disconnect();
+        hudUnsuppress_ = Glib::signal_timeout().connect(
+            [this] {
+                if (view_) view_->setResizeHudSuppressed(false);
+                return false;
+            },
+            400);
+    };
+    const bool maximized = is_maximized();
+    if (closing_ || !get_mapped() || userSized_ || maximized || fullscreen_) {
+        unsuppressLater();
+        return;
+    }
+    ViewOptions o = view_->options();
+    o.profile = view_->profile().id;
+    const int menu = menubarHeight();
+    const WindowSize want = defaultClientSize(o, menu);
+    int cw = 0, ch = 0;
+    get_size(cw, ch);
+    if (want.width > 0 && want.height > 0 && (want.width != cw || want.height != ch)) {
+        noteProgrammaticSize(want.width, want.height);
+        resize(want.width, want.height);
+    }
+    unsuppressLater();
 }
 
 }  // namespace lterm

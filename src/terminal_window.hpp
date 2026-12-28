@@ -37,8 +37,24 @@ struct LaunchGrid {
     int scale = 1;
     WindowSize window;
 };
-LaunchGrid launchGrid(const Profile& profile, const std::string& family, int fontPx, bool effectsOn, int scale);
+// 1.1.0-7: chrome around the terminal area that the screen clamp keeps on screen. Logical px.
+// The menubar is measured by the window (menubarHeight(), 0 when hidden); -1 assumes the
+// default menubar height. The frame allowance covers a typical titlebar plus borders.
+constexpr int kMenubarAllowancePx = 27;
+struct LaunchChrome {
+    int menubarPx = kMenubarAllowancePx;
+    int frameWPx = 10;         // WM borders, left + right
+    int frameHPx = 34;         // WM titlebar + borders, top + bottom
+    int marginPx = 8;          // small comfort margin
+    int comfortPercent = 90;   // the decorated window stays within this share of the work area
+};
+LaunchChrome launchChrome(int menubarPx);
+LaunchGrid launchGrid(const Profile& profile, const std::string& family, int fontPx, bool effectsOn, int scale,
+                      const LaunchChrome& chrome = LaunchChrome{});
 WindowSize defaultWindowSize(const ViewOptions& opts);
+// The client size of a new window with this profile: defaultWindowSize plus the menubar
+// (menubarPx, 0 when hidden). The same size a preset switch resizes to.
+WindowSize defaultClientSize(const ViewOptions& opts, int menubarPx);
 
 class SettingsDialog;
 
@@ -121,9 +137,13 @@ public:
     bool animOverlayHasWindow() const { return animArea_.get_has_window(); }
     bool resizeHudVisible() const { return resizeHudVisible_; }
     std::string resizeHudText() const;
+    // Tests: the window counts as sized by the user (--size).
+    void noteExplicitSize(bool on) { userSized_ = on; }
+    bool userSized() const { return userSized_; }
 
 protected:
     bool on_delete_event(GdkEventAny* ev) override;
+    bool on_configure_event(GdkEventConfigure* ev) override;
 
 private:
     void confirm(const std::string& question, const std::string& action, std::function<void()> yes);
@@ -183,6 +203,16 @@ private:
     void syncFunOverlay();
     void onGridResized(int cols, int rows);
     sigc::connection funTimer_;
+    // 1.1.0-7: a preset switch resizes the window to the new preset's default size, unless the
+    // user sized the window (drag, --size), maximized or fullscreened it.
+    void onProfileSwitched();
+    void noteProgrammaticSize(int w, int h);
+    bool userSized_ = false;       // the user chose the size: --size, or a resize we did not make
+    bool sizeSeen_ = false;
+    int lastW_ = 0, lastH_ = 0;     // last configured client size
+    int progW_ = 0, progH_ = 0;     // size of our last programmatic resize (0: none pending)
+    gint64 progAtUs_ = 0;
+    sigc::connection hudUnsuppress_;
     bool resizeHudVisible_ = false;
     int resizeHudCols_ = 0, resizeHudRows_ = 0;
     sigc::connection resizeHudTimer_;

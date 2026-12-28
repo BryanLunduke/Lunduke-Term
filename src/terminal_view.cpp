@@ -635,7 +635,9 @@ void TerminalView::applyProfile() {
     fontPxInUse_ = px;
     // The same cell box defaultWindowSize used, so a 4:3 window (or a tight one) holds the
     // profile's grid. px stays logical; the box is in device pixels at this scale.
-    const LaunchGrid launch = launchGrid(profile_, pick.family, px, effectsOn_, scale_);
+    const bool menubar = isMenubarShown ? isMenubarShown() : opts_.menubar;
+    const LaunchGrid launch = launchGrid(profile_, pick.family, px, effectsOn_, scale_,
+                                         launchChrome(menubar ? -1 : 0));
     painter_.reset(new GridPainter(pick.family, px, scale_, launch.cellW, launch.cellH));
     if (gpu_) {
         gpu_->setPainter(painter_.get());
@@ -665,6 +667,9 @@ void TerminalView::setProfile(const std::string& id) {
     const Profile* p = findProfile(id);
     if (!p) return;
     const bool switched = profile_.id != id;
+    // The window decides (after signalProfileSwitched) whether it resizes to the new preset;
+    // either way the grid change comes from the preset, not from the user dragging an edge.
+    if (switched) resizeHudSuppressed_ = true;
     profile_ = *p;
     opts_.profile = profile_.id;
     applyTubeOverrides(profile_, opts_.tube);
@@ -680,6 +685,7 @@ void TerminalView::setProfile(const std::string& id) {
     updateAnimation();
     if (switched) startChannelStatic();
     signalStateChanged.emit();
+    if (switched) signalProfileSwitched.emit();
 }
 
 void TerminalView::setEffects(bool on) {
@@ -1021,7 +1027,7 @@ void TerminalView::layoutGrid() {
         scrollOffset_ = std::min(scrollOffset_, static_cast<int>(session_->scrollbackSize()));
         if (!searchQuery_.empty()) refreshSearch();  // reflow moved the matches too
         invalidateHoverScan();
-        if (hadGridLayout_) signalGridResized.emit(cols, rows);
+        if (hadGridLayout_ && !resizeHudSuppressed_) signalGridResized.emit(cols, rows);
     }
     hadGridLayout_ = true;
 }

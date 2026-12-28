@@ -223,7 +223,7 @@ long aspectMiss(const WindowSize& w) { return 3L * w.width - 4L * w.height; }
 }  // namespace
 
 CellBox fitCellBox(int natCellW, int natCellH, int scale, int cols, int rows, int marginMinPx, float marginFrac,
-                   int frameInset, bool crtAspect, int maxLogicalW, int maxLogicalH) {
+                   int frameInset, bool crtAspect, int maxLogicalW, int maxLogicalH, bool pixelFont) {
     const int s = std::max(1, scale);
     const int c = std::max(1, cols), r = std::max(1, rows);
     int cw = std::max(1, natCellW / s);
@@ -258,6 +258,30 @@ CellBox fitCellBox(int natCellW, int natCellH, int scale, int cols, int rows, in
                 else hi = mid;
             }
             cw = lo > cw ? closer(lo, lo - 1, true) : lo;
+        }
+    }
+    if (maxLogicalW > 0 && maxLogicalH > 0 && pixelFont) {
+        const WindowSize full = windowAt(cw, ch);
+        const int natW = std::max(1, natCellW / s), natH = std::max(1, natCellH / s);
+        if ((full.width > maxLogicalW || full.height > maxLogicalH) && cw >= natW && ch >= natH) {
+            // Whole-number divisions of the font's own cell. The stretched axis keeps the 4:3
+            // stretch only when that stretch is a whole multiple of the font cell as well.
+            const bool wholeStretch = cw % natW == 0 && ch % natH == 0;
+            // k = 1: the unstretched font cell, when only the 4:3 stretch pushed the window over.
+            for (int k = 1; k <= 16; ++k) {
+                if (k == 1 && wholeStretch) continue;
+                if (natW % k != 0 || natH % k != 0) continue;
+                const int tw = wholeStretch ? cw / k : natW / k;
+                const int th = wholeStretch ? ch / k : natH / k;
+                if (tw < 6 && th < 6) break;
+                const WindowSize t = windowAt(tw, th);
+                if (t.width <= maxLogicalW && t.height <= maxLogicalH) {
+                    CellBox box;
+                    box.cellW = tw * s;
+                    box.cellH = th * s;
+                    return box;
+                }
+            }
         }
     }
     if (maxLogicalW > 0 && maxLogicalH > 0) {

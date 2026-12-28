@@ -519,6 +519,7 @@ void attachWindow(AppRuntime& rt, Launch L) {
         L.w = s.width;
         L.h = s.height + win->menubarHeight();
     }
+    if (L.sizeSet) win->noteExplicitSize(true);  // --size: a preset switch keeps this size
     win->set_default_size(L.w, L.h);
     if (L.hasGeometry) placeWindow(*win, L.geometry, L.w, L.h);
     if (L.maximize) win->maximize();

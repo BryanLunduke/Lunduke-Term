@@ -234,6 +234,11 @@ ux_test_exe = executable('ux_test', 'tests/ux_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
   dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
 test('ux', ux_test_exe, env : view_env, timeout : 120, is_parallel : false)
+# 1.1.0-7: preset window sizes, chrome-aware screen clamp, resize on preset switch. Skips without $DISPLAY.
+preset_size_test_exe = executable('preset_size_test', 'tests/preset_size_test.cpp', gui_srcs,
+  include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],
+  dependencies : [gtkmm_dep, pangocairo_dep, gv_dep, epoxy_dep, threads_dep])
+test('preset-size', preset_size_test_exe, env : view_env, timeout : 120, is_parallel : false)
 # Restyled settings dialog: settings.ini live reload and the Command Center link. Skips without $DISPLAY.
 settings_ui_test_exe = executable('settings_ui_test', 'tests/settings_ui_test.cpp', gui_srcs,
   include_directories : inc, link_with : [effects_lib, gl_lib, vterm_lib],

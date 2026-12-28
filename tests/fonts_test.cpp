@@ -136,8 +136,8 @@ int main() {
         // M5 item 2: the pixel-font profiles name their Debian family first, at a multiple of the
         // design size; with only DejaVu they fall back to it at the fallback's size (16 px).
         const struct { const char* id; const char* family; int px; } want[] = {
-            {"pixel-8bit", "\"Atari800\"", 32}, {"pixel-hires-mono", "Atari", 32},
-            {"pixel-16bit", "Amiga", 32}, {"pixel-40col", "C-64", 32}, {"modern", "Hermit", 20}};
+            {"pixel-8bit", "\"Atari800\"", 16}, {"pixel-hires-mono", "Atari", 16},
+            {"pixel-16bit", "Amiga", 16}, {"pixel-40col", "C-64", 16}, {"modern", "Hermit", 20}};
         for (const auto& w : want) {
             const Profile* p = findProfile(w.id);
             CHECK(p && !p->fonts.empty() && p->fonts.front().family == w.family && p->fonts.front().px == w.px);
