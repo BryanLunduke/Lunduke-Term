@@ -1017,6 +1017,7 @@ void TerminalView::layoutGrid() {
         scrollOffset_ = std::min(scrollOffset_, static_cast<int>(session_->scrollbackSize()));
         if (!searchQuery_.empty()) refreshSearch();  // reflow moved the matches too
         invalidateHoverScan();
+        updateScrollbar();
     }
 }
 
@@ -1968,11 +1969,13 @@ void TerminalView::updateScrollbar() {
 
 void TerminalView::onScrollbar() {
     if (scrollbarAdjusting_ || !session_) return;
+    noteUserActivity();
     const int sb = static_cast<int>(session_->scrollbackSize());
     int off = sb - static_cast<int>(scrollbar_.get_adjustment()->get_value() + 0.5);
     off = std::clamp(off, 0, sb);
     if (off == scrollOffset_) return;
     scrollOffset_ = off;
+    invalidateHoverScan();
     contentDirty_ = true;
     requestFrame();
     updateBlink();
@@ -2088,6 +2091,17 @@ void TerminalView::testMotion(double x, double y, guint state) {
     ev.y = y;
     ev.state = state;
     onMotion(&ev);
+}
+
+bool TerminalView::testScroll(GdkScrollDirection dir, double x, double y, double deltaY, guint state) {
+    GdkEventScroll ev{};
+    ev.type = GDK_SCROLL;
+    ev.direction = dir;
+    ev.x = x;
+    ev.y = y;
+    ev.delta_y = deltaY;
+    ev.state = state;
+    return onScroll(&ev);
 }
 
 bool TerminalView::frameActive() const { return effectsOn_ && mode_ != Mode::Plain && fx_.frame; }
@@ -2403,10 +2417,12 @@ bool TerminalView::onMotion(GdkEventMotion* ev) {
 }
 
 bool TerminalView::onScroll(GdkEventScroll* ev) {
+    noteUserActivity();
     int steps = 0;  // + = up / back
     if (ev->direction == GDK_SCROLL_UP) steps = 1;
     else if (ev->direction == GDK_SCROLL_DOWN) steps = -1;
     else if (ev->direction == GDK_SCROLL_SMOOTH) {
+        if (ev->is_stop) wheelAccum_ = 0;
         wheelAccum_ -= ev->delta_y;
         steps = static_cast<int>(wheelAccum_);
         wheelAccum_ -= steps;
@@ -2930,6 +2946,7 @@ void TerminalView::applyScrollbackLimit(size_t want) {
     scrollOffset_ = std::min(scrollOffset_, static_cast<int>(session_->scrollbackSize()));
     if (sel_.active() && sel_.start().line < session_->firstLine()) sel_.clear();
     if (!searchQuery_.empty()) refreshSearch();
+    updateScrollbar();
     contentDirty_ = true;
     requestFrame();
 }
@@ -2987,6 +3004,7 @@ bool TerminalView::onSaverIdle() {
 }
 
 void TerminalView::applyFunOptions(const ViewOptions& o) {
+    const bool wasAnim = fun_.animating();
     opts_.retroAudio = o.retroAudio;
     opts_.retroVolume = o.retroVolume;
     opts_.keyClick = o.keyClick;
@@ -3005,6 +3023,7 @@ void TerminalView::applyFunOptions(const ViewOptions& o) {
     fun_.noteActivity(nowMs());
     syncFunAudio();
     armScreensaverWatch();
+    if (wasAnim != fun_.animating()) signalFunChanged.emit();
 }
 
 void TerminalView::startDegauss() {

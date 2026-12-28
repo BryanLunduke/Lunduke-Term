@@ -117,6 +117,9 @@ public:
     bool warmingUp() const { return anim_ == Anim::WarmUp; }
     bool poweringOff() const { return anim_ == Anim::PowerOff; }
     double animationProgress() const { return animT_; }  // 0..1 of the running animation
+    Gtk::Overlay& overlayForTest() { return overlay_; }
+    Gtk::DrawingArea& animAreaForTest() { return animArea_; }
+    Gtk::DrawingArea& funAreaForTest() { return funArea_; }
 
 protected:
     bool on_delete_event(GdkEventAny* ev) override;

@@ -910,6 +910,100 @@ static void testDeferredClose() {
     CHECK(waitFor([&] { return TerminalView::pendingReaps() == 0; }, ltermWaitMs(5000, 12000)));
 }
 
+// Issue #39: overlay drawing areas must mark their own GdkWindow pass-through (not just the
+// GtkOverlay wrapper window) and stay hidden when idle, so mouse wheel and scrollbar interactions
+// reach TerminalView.
+static void testOverlayPassThroughAndMouseScroll() {
+    {
+        ViewOptions o;
+        o.profile = "plain";
+        o.crtAnimation = false;
+        o.command = {"/bin/sh", "-c",
+                     "i=0; while [ $i -lt 300 ]; do echo sbline_$i; i=$((i+1)); done; exec cat"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        CHECK(v != nullptr);
+        if (v) {
+            CHECK(waitFor([&] { return v->session().scrollbackSize() >= 250; }, ltermWaitMs(3000, 10000)));
+            pump(100);
+            // Both overlay children are pass-through and hidden while no overlay animation runs.
+            CHECK(w.overlayForTest().get_overlay_pass_through(w.animAreaForTest()));
+            CHECK(w.overlayForTest().get_overlay_pass_through(w.funAreaForTest()));
+            CHECK(!w.animAreaForTest().get_visible());
+            CHECK(!w.funAreaForTest().get_visible());
+            // Realize both overlay DrawingAreas and verify their own GdkWindows pass input through.
+            gtk_widget_realize(GTK_WIDGET(w.animAreaForTest().gobj()));
+            gtk_widget_realize(GTK_WIDGET(w.funAreaForTest().gobj()));
+            auto animWin = w.animAreaForTest().get_window();
+            auto funWin = w.funAreaForTest().get_window();
+            CHECK(animWin && animWin->get_pass_through());
+            CHECK(funWin && funWin->get_pass_through());
+
+            // Mouse wheel (discrete + smooth) and scrollbar adjustment drive scrollOffset_.
+            CHECK(v->scrollbarVisible());
+            auto adj = v->scrollbarForTest().get_adjustment();
+            const int sb = static_cast<int>(v->session().scrollbackSize());
+            CHECK(sb >= 250);
+            CHECK(v->scrollOffset() == 0);
+            CHECK(static_cast<int>(adj->get_value() + 0.5) == sb);
+
+            CHECK(v->testScroll(GDK_SCROLL_UP, 40, 40));
+            CHECK(v->scrollOffset() == 3);
+            CHECK(static_cast<int>(adj->get_value() + 0.5) == sb - 3);
+
+            CHECK(v->testScroll(GDK_SCROLL_SMOOTH, 40, 40, -1.0));
+            CHECK(v->scrollOffset() == 6);
+            CHECK(static_cast<int>(adj->get_value() + 0.5) == sb - 6);
+
+            CHECK(v->testScroll(GDK_SCROLL_DOWN, 40, 40));
+            CHECK(v->scrollOffset() == 3);
+            CHECK(static_cast<int>(adj->get_value() + 0.5) == sb - 3);
+
+            adj->set_value(sb - 25);
+            CHECK(v->scrollOffset() == 25);
+            adj->set_value(0);
+            CHECK(v->scrollOffset() == sb);
+            adj->set_value(sb);
+            CHECK(v->scrollOffset() == 0);
+        }
+        w.hide();
+        pump(80);
+    }
+    {
+        // While a fun overlay animation runs, funArea_ shows with pass-through active and hides again when done.
+        ViewOptions o;
+        o.profile = "amber";
+        o.crtAnimation = false;
+        o.effectsQuality = EffectsQuality::Static;
+        o.command = {"/bin/sh", "-c", "exec sleep 20"};
+        TerminalWindow w(o);
+        w.settingsFile = "/dev/null";
+        w.set_default_size(640, 400);
+        w.show();
+        TerminalView* v = w.start();
+        pump(300);
+        CHECK(v != nullptr);
+        if (v) {
+            CHECK(!w.funAreaForTest().get_visible());
+            w.degauss();
+            pump(40);
+            if (v->degaussActive()) {
+                CHECK(w.funAreaForTest().get_visible());
+                auto funWin = w.funAreaForTest().get_window();
+                CHECK(funWin && funWin->get_pass_through());
+                CHECK(waitFor([&] { return !v->degaussActive(); }, 1600));
+                CHECK(waitFor([&] { return !w.funAreaForTest().get_visible(); }, 400));
+            }
+        }
+        w.hide();
+        pump(80);
+    }
+    std::printf("overlay pass-through & mouse scroll: ok\n");
+}
+
 int main(int argc, char** argv) {
     if (!getenv("DISPLAY") || !*getenv("DISPLAY")) {
         std::printf("view test skipped: no DISPLAY\n");
@@ -926,6 +1020,7 @@ int main(int argc, char** argv) {
     testBezelPointer("auto");
     testBezelPointer("cpu");
     testOneTerminal();
+    testOverlayPassThroughAndMouseScroll();
     testSearchView();
     testSearchBig();
     testSearchBar();

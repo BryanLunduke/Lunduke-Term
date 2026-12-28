@@ -179,6 +179,7 @@ public:
     // Test hooks: pointer events at logical coordinates, as GTK would deliver them.
     void testButton(bool press, int button, double x, double y, guint state = 0);
     void testMotion(double x, double y, guint state);
+    bool testScroll(GdkScrollDirection dir, double x, double y, double deltaY = 0.0, guint state = 0);
     bool testKey(GdkEventKey* ev) { return onKey(ev); }  // a key press as GTK would deliver it
     // Tests: content update without presenting, and the GPU dirty mask still waiting for paint.
     bool updateContentForTest() {
@@ -212,6 +213,7 @@ public:
     void pasteText(const std::string& text, bool confirm);
     void dropForTest(const std::vector<std::string>& uris, const std::string& text) { onDrop(uris, text); }
     bool scrollbarVisible() const { return scrollbar_.get_visible(); }
+    Gtk::VScrollbar& scrollbarForTest() { return scrollbar_; }
     void setScrollbar(int mode);
 
     // M2 stage 3: scrollback search. setSearch() finds every match (history + screen), highlights

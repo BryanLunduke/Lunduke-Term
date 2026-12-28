@@ -278,19 +278,25 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     menubar_.set_no_show_all(true);
     if (opts_.menubar) menubar_.show();
     else menubar_.hide();
-    // The CRT animation layer: drawn over the glass only while an animation runs, and never
-    // takes input.
-    animArea_.set_no_show_all(true);
-    animArea_.set_hexpand(true);
-    animArea_.set_vexpand(true);
+    // The CRT animation and fun-effects layers draw over the glass only while an animation
+    // runs and must never capture pointer input. In GTK 3, Gtk::Overlay::set_overlay_pass_through
+    // only sets pass-through on the overlay's wrapper GdkWindow; Gtk::DrawingArea creates its
+    // own child GdkWindow on realize, which must also be marked pass-through so mouse clicks,
+    // drags, scrollbar actions, and wheel events reach the terminal view beneath it.
+    auto setupPassThroughOverlay = [this](Gtk::DrawingArea& area) {
+        area.set_no_show_all(true);
+        area.set_hexpand(true);
+        area.set_vexpand(true);
+        area.signal_realize().connect([p = &area] {
+            if (auto win = p->get_window()) win->set_pass_through(true);
+        });
+        overlay_.add_overlay(area);
+        overlay_.set_overlay_pass_through(area, true);
+    };
     animArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onAnimDraw));
-    overlay_.add_overlay(animArea_);
-    overlay_.set_overlay_pass_through(animArea_, true);
-    funArea_.set_hexpand(true);
-    funArea_.set_vexpand(true);
+    setupPassThroughOverlay(animArea_);
     funArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onFunDraw));
-    overlay_.add_overlay(funArea_);
-    overlay_.set_overlay_pass_through(funArea_, true);
+    setupPassThroughOverlay(funArea_);
     overlay_.set_hexpand(true);
     overlay_.set_vexpand(true);
     vbox_.pack_start(menubar_, false, false);
@@ -400,7 +406,7 @@ TerminalView* TerminalWindow::start() {
     });
     overlay_.add(*v);
     v->show();
-    funArea_.show();
+    syncFunOverlay();
     if (!v->start()) {
         std::fprintf(stderr, "lunduke-terminal: could not start the shell\n");
         overlay_.remove();
@@ -536,8 +542,10 @@ void TerminalWindow::finishClose() {
     if (closing_) return;
     closing_ = true;
     animTimer_.disconnect();
+    funTimer_.disconnect();
     anim_ = Anim::None;
     animArea_.hide();
+    funArea_.hide();
     if (view_) {
         overlay_.remove();
         view_.reset();  // the view's destructor hangs up its shell (without waiting)
@@ -961,23 +969,26 @@ void TerminalWindow::degauss() {
 
 void TerminalWindow::syncFunOverlay() {
     if (!view_) return;
-    funArea_.queue_draw();
     if (view_->funAnimating()) {
+        funArea_.show();
+        funArea_.queue_draw();
         if (!funTimer_.connected())
             funTimer_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &TerminalWindow::onFunTick), 16);
     } else {
         funTimer_.disconnect();
+        funArea_.hide();
     }
 }
 
 bool TerminalWindow::onFunTick() {
     if (!view_) return false;
     view_->fun().tick(view_->funNowMs());
-    funArea_.queue_draw();
     if (!view_->funAnimating()) {
         funTimer_.disconnect();
+        funArea_.hide();
         return false;
     }
+    funArea_.queue_draw();
     return true;
 }
 
