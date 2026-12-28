@@ -347,8 +347,9 @@ std::vector<Profile> makeProfiles() {
         p.fx.rasterization = 1;
         p.fx.frameColor = hex(0x3a3530);
         // The family name really is "Atari800" *with* the quotes (an upstream wart); also try it
-        // without them in case a later package fixes that. 32 px = 4x the 8 px design size.
-        setFonts(p, {{"\"Atari800\"", 32}, {"Atari800", 32}}, kTerminus);
+        // without them in case a later package fixes that. 16 px = 2x the 8 px design size
+        // (32 px = 4x opened a window about 1390 px wide).
+        setFonts(p, {{"\"Atari800\"", 16}, {"Atari800", 16}}, kTerminus);
         v.push_back(p);
     }
     {
@@ -362,7 +363,7 @@ std::vector<Profile> makeProfiles() {
         p.fx.flickering = 0.03f;
         p.fx.horizontalSync = 0.0f;
         p.fx.frameColor = hex(0xb8b4ac);
-        setFonts(p, {{"Atari", 32}}, kTerminus);  // 8x16 glyphs at 2x
+        setFonts(p, {{"Atari", 16}}, kTerminus);  // 8x16 glyphs at 1x (32 px = 2x opened a ~1390 px window)
         v.push_back(p);
     }
     {
@@ -374,7 +375,7 @@ std::vector<Profile> makeProfiles() {
         p.fx.rasterization = 1;
         p.fx.screenCurvature = 0.25f;
         p.fx.frameColor = hex(0xd0c8b8);
-        setFonts(p, {{"Amiga", 32}}, kTerminus);  // design grid 8 px wide, 32 px = 2x the 16 px em
+        setFonts(p, {{"Amiga", 16}}, kTerminus);  // design grid 8 px wide, 16 px = 1x the 16 px em (32 px opened a ~1390 px window)
         v.push_back(p);
     }
     {
@@ -389,7 +390,7 @@ std::vector<Profile> makeProfiles() {
         p.fx.rasterization = 1;
         p.fx.screenCurvature = 0.25f;
         p.fx.frameColor = hex(0xc8bca0);  // beige case
-        setFonts(p, {{"C-64", 32}}, kTerminus);  // 8x8 design grid on a 1 em advance: 32 px = 4x
+        setFonts(p, {{"C-64", 16}}, kTerminus);  // 8x8 design grid on a 1 em advance: 16 px = 2x (32 px = 4x opened a ~1390 px window)
         p.termCols = 40;
         p.termRows = 25;  // a 40-column home-computer text mode
         v.push_back(p);
@@ -517,7 +518,7 @@ std::vector<Profile> makeProfiles() {
         p.minFgGrey = 0.0f;
         p.termCols = 40;
         p.termRows = 25;
-        setFonts(p, {{"C-64", 32}}, kTerminus);
+        setFonts(p, {{"C-64", 16}}, kTerminus);  // 16 px = 2x, like pixel-40col and apple-ii
         v.push_back(p);
     }
     {
@@ -597,7 +598,7 @@ std::vector<Profile> makeProfiles() {
         p.palette = phosphorPalette(kTrs80);
         p.fg = Color8{0xec, 0xf0, 0xf4};
         p.cursor = p.fg;
-        setFonts(p, {{"Px IBM CGA", 16}}, kTerminus);
+        setFonts(p, {{"Px IBM CGA", 8}}, kTerminus);  // 8x8 design grid at 1x (16 px = 2x opened a ~1390 px window)
         v.push_back(p);
     }
     {

@@ -1,3 +1,22 @@
+lunduke-terminal (1.1.0-7) unstable; urgency=medium
+
+  * Open the six oversized display presets at a smaller integer pixel-font
+    scale so their windows fit normal screens, keeping each preset's grid:
+    commodore-1702 and pixel-40col use C-64 at 16 px, pixel-8bit,
+    pixel-hires-mono and pixel-16bit use 16 px, and trs-80 uses
+    Px IBM CGA at 8 px.
+  * Take the menubar, the window manager frame and a small margin off the
+    work area before clamping a new window to the screen, keep the window
+    within about 90 % of the work area, and shrink pixel fonts in whole
+    divisions when the clamp has to shrink them.
+  * Resize the window to the new preset's default size when the display
+    preset is switched, unless the window is maximized, fullscreen, opened
+    with --size or was resized by the user, so the new preset keeps its
+    authentic columns and rows. The resize HUD is not shown for these
+    preset switches.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Mon, 28 Dec 2026 15:14:51 -0600
+
 lunduke-terminal (1.1.0-6) unstable; urgency=medium
 
   * Make the fun and CRT-animation overlay canvases windowless pass-through

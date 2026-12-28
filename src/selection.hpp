@@ -122,7 +122,12 @@ WindowSize windowSizeForGrid(int cols, int rows, int cellW, int cellH, int scale
 struct CellBox {
     int cellW = 1, cellH = 1;
 };
+// pixelFont (1.1.0-7): the font is a pixel font, which is only crisp at whole multiples of its
+// design grid. When the limit shrinks the box, whole-number divisions of the font's own cell
+// (1/2, 1/3, ...) are tried first, keeping the 4:3 stretch only when it is a whole multiple too;
+// the fractional shrink is the fallback when no such division fits (or none is at least 6 px).
 CellBox fitCellBox(int natCellW, int natCellH, int scale, int cols, int rows, int marginMinPx, float marginFrac,
-                   int frameInset, bool crtAspect, int maxLogicalW = 0, int maxLogicalH = 0);
+                   int frameInset, bool crtAspect, int maxLogicalW = 0, int maxLogicalH = 0,
+                   bool pixelFont = false);
 
 }  // namespace lterm

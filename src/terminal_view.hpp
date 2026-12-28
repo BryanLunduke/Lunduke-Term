@@ -144,7 +144,11 @@ public:
     Gtk::Widget& drawWidget();
     Rgb phosphorColor() const;  // the tube's text colour (the profile's fg without effects)
     sigc::signal<void> signalStateChanged;  // effects, profile or intensity changed (menus follow)
+    sigc::signal<void> signalProfileSwitched;  // setProfile changed to a different profile
     void setProfile(const std::string& id);
+    // 1.1.0-7: while set, a grid change does not raise signalGridResized (the resize HUD). Set
+    // around a preset switch, whose window resize is the program's, not the user's.
+    void setResizeHudSuppressed(bool on) { resizeHudSuppressed_ = on; }
     const Profile& profile() const { return profile_; }
     std::string backendName() const;
     EffectsQuality effectsQuality() const { return quality_; }  // resolved (never Auto)
@@ -510,6 +514,7 @@ private:
     double interactiveUntilMs_ = -1e9;
     double lastAnimTickMs_ = -1e9;
     bool hadGridLayout_ = false;
+    bool resizeHudSuppressed_ = false;
     bool resizePending_ = false;
     int pendingLw_ = 0, pendingLh_ = 0;
     sigc::connection resizeTimer_;
