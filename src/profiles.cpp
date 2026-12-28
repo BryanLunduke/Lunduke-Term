@@ -552,7 +552,7 @@ std::vector<Profile> makeProfiles() {
         // Classic DEC VT100: crisp P4 white phosphor, modest curvature, readable scanlines.
         Profile p = amber;
         p.id = "vt100-white";
-        p.label = "VT100 white";
+        p.label = "DEC VT100 (white)";
         p.fx.fontColor = hex(0xe8f0ea);
         p.fx.chromaColor = 0.0f;
         p.fx.ambientLight = 0.10f;

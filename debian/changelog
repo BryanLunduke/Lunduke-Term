@@ -1,3 +1,24 @@
+lunduke-terminal (1.1.0-6) unstable; urgency=medium
+
+  * Make the fun and CRT-animation overlay canvases windowless pass-through
+    widgets so mouse selection, right-click menus, scrollback wheel, scrollbar
+    dragging, click-to-deselect, and screensaver click-to-wake work again
+    (#36, #38, #39).
+  * Restore terminal keyboard focus when switching profiles across GL/Cairo
+    modes or closing the Profile Gallery / Preferences dialogs (#37).
+  * Keep TerminalView::options().profile synced in setProfile() so the
+    Preferences "Monitor look" dropdown updates after a Profile Gallery pick
+    (#41).
+  * Clear active selection on normal key input and split Select All into
+    Select All in Window (Ctrl+Shift+A) and Select All in Buffer
+    (Ctrl+Alt+Shift+A) (#36).
+  * Show a brief centered columns x rows HUD overlay while resizing the
+    terminal window (#34).
+  * Make DEC profile display labels consistent ("DEC VT100 (white)" alongside
+    "DEC VT220 (amber)") while keeping saved profile IDs unchanged (#40).
+
+ -- Lunduke Journal <bryan@lunduke.com>  Mon, 28 Dec 2026 14:14:43 -0600
+
 lunduke-terminal (1.1.0-5) unstable; urgency=medium
 
   * Restyle the settings dialog like Command Center, live-reload

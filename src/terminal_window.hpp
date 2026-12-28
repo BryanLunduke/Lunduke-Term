@@ -117,6 +117,10 @@ public:
     bool warmingUp() const { return anim_ == Anim::WarmUp; }
     bool poweringOff() const { return anim_ == Anim::PowerOff; }
     double animationProgress() const { return animT_; }  // 0..1 of the running animation
+    bool funOverlayHasWindow() const { return funArea_.get_has_window(); }
+    bool animOverlayHasWindow() const { return animArea_.get_has_window(); }
+    bool resizeHudVisible() const { return resizeHudVisible_; }
+    std::string resizeHudText() const;
 
 protected:
     bool on_delete_event(GdkEventAny* ev) override;
@@ -170,12 +174,18 @@ private:
     Gtk::Box vbox_{Gtk::ORIENTATION_VERTICAL};
     Gtk::MenuBar menubar_;
     Gtk::Overlay overlay_;
-    Gtk::DrawingArea animArea_;
-    Gtk::DrawingArea funArea_;
+    // Windowless overlay canvases: no native GdkWindow of their own, so Gtk::Overlay's
+    // pass-through lets every mouse click, drag, and wheel event reach the terminal below.
+    Gtk::Box animArea_;
+    Gtk::Box funArea_;
     bool onFunTick();
     bool onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr);
     void syncFunOverlay();
+    void onGridResized(int cols, int rows);
     sigc::connection funTimer_;
+    bool resizeHudVisible_ = false;
+    int resizeHudCols_ = 0, resizeHudRows_ = 0;
+    sigc::connection resizeHudTimer_;
     Gtk::Box searchBox_{Gtk::ORIENTATION_HORIZONTAL, 4};
     Gtk::SearchEntry entry_;
     Gtk::CheckButton case_{"Match case"};
