@@ -184,9 +184,13 @@ int main() {
     if (const Profile* m = findProfile("ibm-5153")) CHECK(m->fx.chromaColor == 1.0f && m->fx.rasterization == 1);
     if (const Profile* m = findProfile("commodore-1702")) CHECK(m->termCols == 40 && m->termRows == 25 && m->fx.rgbShift > 0);
     if (const Profile* m = findProfile("apple-ii")) CHECK(m->termCols == 40 && m->termRows == 24);
-    if (const Profile* m = findProfile("dec-vt220")) CHECK(m->termCols == 80 && m->termRows == 24);
+    if (const Profile* m = findProfile("dec-vt220")) {
+        CHECK(m->termCols == 80 && m->termRows == 24);
+        CHECK(m->label == "DEC VT220 (amber)");
+    }
     CHECK(builtinProfiles().size() == 22);
     CHECK(findProfile("vt100-white") && findProfile("vt100-white")->effects);
+    if (const Profile* v = findProfile("vt100-white")) CHECK(v->label == "DEC VT100 (white)");
     CHECK(findProfile("trs-80") && findProfile("trs-80")->effects);
     CHECK(findProfile("teletype") && !findProfile("teletype")->effects && !findProfile("teletype")->crtAspect);
     if (const Profile* v = findProfile("vt100-white")) {

@@ -1118,6 +1118,93 @@ static void testCustomProfilesUi() {
     g_rmdir(dir.c_str());
 }
 
+// ---- 1.1.0-6 beta issue regressions (#34, #36, #37, #38, #39, #41) ----
+static void testBeta1106Fixes() {
+    ViewOptions o;
+    o.profile = "amber";
+    o.crtAnimation = false;
+    o.command = {"/bin/sh", "-c", "i=1; while [ $i -le 60 ]; do printf 'LINE-%03d\n' $i; i=$((i+1)); done; exec cat"};
+    TerminalWindow w(o);
+    w.settingsFile = "/dev/null";
+    w.set_default_size(760, 480);
+    w.show();
+    TerminalView* v = w.start();
+    CHECK(v != nullptr);
+    if (!v) return;
+    CHECK(waitFor([&] { return screenText(v->shownGrid()).find("LINE-060") != std::string::npos; }, 5000));
+
+    // #36/#38/#39: overlay canvases must be windowless so Gtk::Overlay pass-through works.
+    CHECK(!w.funOverlayHasWindow());
+    CHECK(!w.animOverlayHasWindow());
+
+    // #36: Select All in Window vs Select All in Buffer + typing clears selection.
+    v->selectAllInWindow();
+    pump(50);
+    const std::string winSel = v->selectionText();
+    CHECK(v->hasSelection());
+    CHECK(winSel.find("LINE-060") != std::string::npos);
+    CHECK(winSel.find("LINE-001") == std::string::npos);
+
+    v->selectAllInBuffer();
+    pump(50);
+    const std::string bufSel = v->selectionText();
+    CHECK(v->hasSelection());
+    CHECK(bufSel.find("LINE-001") != std::string::npos && bufSel.find("LINE-060") != std::string::npos);
+
+    // Ctrl+Shift+C copies without clearing selection; normal key input clears selection.
+    {
+        GdkEventKey copyEv = keyEv(GDK_KEY_C, GDK_CONTROL_MASK | GDK_SHIFT_MASK);
+        CHECK(v->testKey(&copyEv));
+        pump(50);
+        CHECK(v->hasSelection());
+        GdkEventKey zEv = keyEv(GDK_KEY_z, 0);
+        CHECK(v->testKey(&zEv));
+        pump(50);
+        CHECK(!v->hasSelection());
+    }
+
+    // #41 & #37: Profile Gallery pick syncs Preferences dropdown and preserves/restores focus across GL <-> Cairo.
+    w.showSettings();
+    pump(150);
+    w.showProfileGallery();
+    pump(150);
+    SettingsDialog* sd = w.settingsDialog();
+    ProfileGallery* pg = w.profileGallery();
+    CHECK(sd && pg);
+    if (sd && pg && pg->onPick) {
+        pg->onPick("plain");
+        pump(150);
+        CHECK(v->profile().id == "plain");
+        CHECK(v->options().profile == "plain");
+        CHECK(sd->profile.get_active_id() == "plain");
+
+        pg->onPick("vt100-white");
+        pump(150);
+        CHECK(v->profile().id == "vt100-white");
+        CHECK(v->options().profile == "vt100-white");
+        CHECK(sd->profile.get_active_id() == "vt100-white");
+        CHECK(sd->profile.get_active_text() == "DEC VT100 (white)");
+
+        pg->response(Gtk::RESPONSE_CLOSE);
+        pump(100);
+        sd->response(Gtk::RESPONSE_CLOSE);
+        pump(150);
+        CHECK(w.get_focus() == &v->drawWidget());
+    }
+
+    // #34: resizing the window shows the cols x rows HUD and auto-hides it.
+    w.resize(920, 580);
+    CHECK(waitFor([&] { return w.resizeHudVisible(); }, 2000));
+    const std::string hud = w.resizeHudText();
+    std::printf("beta 1.1.0-6: resize HUD '%s'\n", hud.c_str());
+    CHECK(hud.find(" \xc3\x97 ") != std::string::npos);
+    CHECK(waitFor([&] { return !w.resizeHudVisible(); }, 2000));
+
+    w.closeTerminal();
+    pump(100);
+    std::printf("beta 1.1.0-6: overlay pass-through, #34 HUD, #36 split/deselect, #37 focus, #41 sync ok\n");
+}
+
 int main(int argc, char** argv) {
     if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) {
         std::printf("ux_test: no display, skipped\n");
@@ -1203,6 +1290,7 @@ int main(int argc, char** argv) {
     testProfileCycle();
     testBrokenProfileFileKept();
     testDeleteSavedDefault();
+    testBeta1106Fixes();
     removeTree(home);
     const bool left = g_file_test(home.c_str(), G_FILE_TEST_EXISTS);
     CHECK(!left);

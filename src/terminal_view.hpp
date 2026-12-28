@@ -206,6 +206,9 @@ public:
     void copyClipboard();
     void pasteClipboard(bool primary);
     void selectAll();
+    void selectAllInWindow();
+    void selectAllInBuffer();
+    void clearSelection();
     bool hasSelection() const;
     // Text from the clipboard or a drop: snaps to the bottom, asks first like a paste when
     // confirm is set, then sends it (bracketed when the program asked).
@@ -234,6 +237,7 @@ public:
     sigc::signal<void> signalFindRequested;
     sigc::signal<void> signalFullscreenRequested;
     sigc::signal<void, bool> signalMenubarRequested;
+    sigc::signal<void, int, int> signalGridResized;
     std::function<bool()> isMenubarShown, isFullscreen;  // set by the window (menu check marks)
     void popupContextMenuForTest() { prepareContextMenu(); }
     void setContextCell(int row, int col);
@@ -250,6 +254,7 @@ public:
     std::string exportScrollback(bool html) const { return session_ ? session_->exportScrollback(html) : std::string(); }
     Gtk::MenuItem& contextSettings() { return menuSettings_; }
     Gtk::MenuItem& contextSelectAll() { return menuSelectAll_; }
+    Gtk::MenuItem& contextSelectAllBuffer() { return menuSelectAllBuffer_; }
     Gtk::MenuItem& contextNewWindow() { return menuNewWindow_; }
     Gtk::CheckMenuItem& contextEffects() { return menuEffects_; }
     Gtk::CheckMenuItem& contextMenubar() { return menuMenubar_; }
@@ -424,7 +429,8 @@ private:
     Gtk::MenuItem menuOpenLink_{"_Open Link", true}, menuCopyLink_{"Copy _Link", true};
     Gtk::SeparatorMenuItem menuLinkSep_;
     Gtk::MenuItem menuCopy_{"_Copy", true}, menuPaste_{"_Paste", true}, menuSettings_{"_Preferences...", true};
-    Gtk::MenuItem menuSelectAll_{"Select _All", true}, menuNewWindow_{"_New Window", true}, menuFind_{"_Find...", true};
+    Gtk::MenuItem menuSelectAll_{"Select _All in Window", true}, menuSelectAllBuffer_{"Select All in _Buffer", true};
+    Gtk::MenuItem menuNewWindow_{"_New Window", true}, menuFind_{"_Find...", true};
     Gtk::MenuItem menuProfile_{"P_rofile", true}, menuIntensityItem_{"Effects _Intensity", true};
     Gtk::MenuItem menuZoomIn_{"Zoom _In", true}, menuZoomOut_{"Zoom _Out", true}, menuZoomReset_{"_Normal Size", true};
     Gtk::CheckMenuItem menuEffects_{"CRT _Effects", true}, menuFullscreen_{"F_ullscreen", true}, menuMenubar_{"Show _Menubar", true};
@@ -503,6 +509,7 @@ private:
     bool interactiveEcho_ = false;
     double interactiveUntilMs_ = -1e9;
     double lastAnimTickMs_ = -1e9;
+    bool hadGridLayout_ = false;
     bool resizePending_ = false;
     int pendingLw_ = 0, pendingLh_ = 0;
     sigc::connection resizeTimer_;
@@ -532,6 +539,7 @@ private:
     unsigned long hoverScanEpoch_ = 0;
     int hoverScanScroll_ = -1;
     void invalidateHoverScan();
+    void selectLineRange(long first, long last);
     std::string contextUri_;
     int contextRow_ = -1, contextCol_ = -1;
     sigc::connection writeWatch_, bellTimer_, blink_, textBlink_, syncTimer_;

@@ -281,11 +281,13 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     // The CRT animation layer: drawn over the glass only while an animation runs, and never
     // takes input.
     animArea_.set_no_show_all(true);
+    animArea_.set_can_focus(false);
     animArea_.set_hexpand(true);
     animArea_.set_vexpand(true);
     animArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onAnimDraw));
     overlay_.add_overlay(animArea_);
     overlay_.set_overlay_pass_through(animArea_, true);
+    funArea_.set_can_focus(false);
     funArea_.set_hexpand(true);
     funArea_.set_vexpand(true);
     funArea_.signal_draw().connect(sigc::mem_fun(*this, &TerminalWindow::onFunDraw));
@@ -347,6 +349,7 @@ TerminalWindow::~TerminalWindow() {
     ow.erase(std::remove(ow.begin(), ow.end(), this), ow.end());
     animTimer_.disconnect();
     funTimer_.disconnect();
+    resizeHudTimer_.disconnect();
     dropSettingsIdle_.disconnect();
     dropGalleryIdle_.disconnect();
     settings_.reset();
@@ -390,6 +393,7 @@ TerminalView* TerminalWindow::start() {
     v->signalMenubarRequested.connect([this](bool shown) { setMenubarShown(shown); });
     v->signalStateChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncMenus));
     v->signalFunChanged.connect(sigc::mem_fun(*this, &TerminalWindow::syncFunOverlay));
+    v->signalGridResized.connect(sigc::mem_fun(*this, &TerminalWindow::onGridResized));
     v->isMenubarShown = [this] { return menubarShown(); };
     v->isFullscreen = [this] { return fullscreen_; };
     startSettingsMonitor();
@@ -608,9 +612,14 @@ void TerminalWindow::buildMenubar() {
     item(edit, "Paste", GDK_KEY_V, kCtrlShift)->signal_activate().connect([this] {
         if (view_) view_->pasteClipboard(false);
     });
-    item(edit, "Select All", GDK_KEY_A, kCtrlShift)->signal_activate().connect([this] {
-        if (view_) view_->selectAll();
+    item(edit, "Select All in Window", GDK_KEY_A, kCtrlShift)->signal_activate().connect([this] {
+        if (view_) view_->selectAllInWindow();
     });
+    item(edit, "Select All in Buffer", GDK_KEY_A, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK | Gdk::MOD1_MASK)
+        ->signal_activate()
+        .connect([this] {
+            if (view_) view_->selectAllInBuffer();
+        });
     separator(edit);
     item(edit, "Find...", GDK_KEY_F, kCtrlShift)->signal_activate().connect(sigc::mem_fun(*this, &TerminalWindow::showSearch));
     separator(edit);
@@ -897,9 +906,15 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
         toggleFullscreen();
         return true;
     }
-    if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK) && k == GDK_KEY_s) {
-        saveScrollback();
-        return true;
+    if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK)) {
+        if (k == GDK_KEY_s) {
+            saveScrollback();
+            return true;
+        }
+        if (k == GDK_KEY_a) {
+            if (view_) view_->selectAllInBuffer();
+            return true;
+        }
     }
     if (mods == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
         switch (k) {
@@ -910,7 +925,7 @@ bool TerminalWindow::handleKey(GdkEventKey* ev) {
         case GDK_KEY_m: setMenubarShown(!menubarShown()); return true;
         case GDK_KEY_d: degauss(); return true;
         case GDK_KEY_a:
-            if (view_) view_->selectAll();
+            if (view_) view_->selectAllInWindow();
             return true;
         default: break;
         }
@@ -940,7 +955,11 @@ void TerminalWindow::showProfileGallery() {
     const std::string id = view_ ? view_->profile().id : opts_.profile;
     if (!gallery_) {
         gallery_ = std::make_unique<ProfileGallery>(*this, id);
-        gallery_->signal_hide().connect([this] { scheduleDropGallery(); });
+        gallery_->signal_hide().connect([this] {
+            scheduleDropGallery();
+            if (!closing_ && get_visible() && view_ && (!settings_ || !settings_->get_visible()))
+                view_->grabTerminalFocus();
+        });
     } else {
         gallery_->setCurrent(id);
     }
@@ -981,9 +1000,31 @@ bool TerminalWindow::onFunTick() {
     return true;
 }
 
+std::string TerminalWindow::resizeHudText() const {
+    if (!resizeHudVisible_ || resizeHudCols_ <= 0 || resizeHudRows_ <= 0) return {};
+    return std::to_string(resizeHudCols_) + " \xc3\x97 " + std::to_string(resizeHudRows_);
+}
+
+void TerminalWindow::onGridResized(int cols, int rows) {
+    if (closing_ || cols <= 0 || rows <= 0) return;
+    resizeHudCols_ = cols;
+    resizeHudRows_ = rows;
+    resizeHudVisible_ = true;
+    resizeHudTimer_.disconnect();
+    resizeHudTimer_ = Glib::signal_timeout().connect(
+        [this] {
+            resizeHudVisible_ = false;
+            funArea_.queue_draw();
+            return false;
+        },
+        900);
+    funArea_.queue_draw();
+}
+
 bool TerminalWindow::onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
     if (!view_) return false;
-    if (!view_->funAnimating() && view_->fun().trails().empty()) return false;
+    const bool drawFun = view_->funAnimating() || !view_->fun().trails().empty();
+    if (!drawFun && !resizeHudVisible_) return false;
     int gx = 0, gy = 0, gw = 0, gh = 0;
     view_->glassRect(gx, gy, gw, gh);
     int dx = 0, dy = 0;
@@ -991,12 +1032,46 @@ bool TerminalWindow::onFunDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
         gx += dx;
         gy += dy;
     }
-    int ox = 0, oy = 0, cw = 8, ch = 16;
-    view_->cellPixelOrigin(ox, oy, cw, ch);
-    ox += dx;
-    oy += dy;
-    view_->fun().draw(cr->cobj(), view_->funNowMs(), gx, gy, gw, gh, view_->phosphorColor(), cw, ch, ox, oy);
-    return true;
+    if (drawFun) {
+        int ox = 0, oy = 0, cw = 8, ch = 16;
+        view_->cellPixelOrigin(ox, oy, cw, ch);
+        ox += dx;
+        oy += dy;
+        view_->fun().draw(cr->cobj(), view_->funNowMs(), gx, gy, gw, gh, view_->phosphorColor(), cw, ch, ox, oy);
+    }
+    if (resizeHudVisible_ && gw > 0 && gh > 0) {
+        const std::string text = resizeHudText();
+        if (!text.empty()) {
+            cairo_t* c = cr->cobj();
+            cairo_save(c);
+            cairo_select_font_face(c, "monospace", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(c, 18.0);
+            cairo_text_extents_t ext{};
+            cairo_text_extents(c, text.c_str(), &ext);
+            const double padX = 16.0, padY = 10.0, radius = 8.0;
+            const double bw = ext.width + 2.0 * padX;
+            const double bh = ext.height + 2.0 * padY;
+            const double bx = gx + (gw - bw) * 0.5;
+            const double by = gy + (gh - bh) * 0.5;
+            const double pi = 3.14159265358979323846;
+            cairo_new_sub_path(c);
+            cairo_arc(c, bx + bw - radius, by + radius, radius, -pi / 2.0, 0.0);
+            cairo_arc(c, bx + bw - radius, by + bh - radius, radius, 0.0, pi / 2.0);
+            cairo_arc(c, bx + radius, by + bh - radius, radius, pi / 2.0, pi);
+            cairo_arc(c, bx + radius, by + radius, radius, pi, 3.0 * pi / 2.0);
+            cairo_close_path(c);
+            cairo_set_source_rgba(c, 0.08, 0.08, 0.10, 0.86);
+            cairo_fill_preserve(c);
+            cairo_set_source_rgba(c, 1.0, 1.0, 1.0, 0.25);
+            cairo_set_line_width(c, 1.0);
+            cairo_stroke(c);
+            cairo_set_source_rgba(c, 0.96, 0.96, 0.96, 0.96);
+            cairo_move_to(c, bx + padX - ext.x_bearing, by + padY - ext.y_bearing);
+            cairo_show_text(c, text.c_str());
+            cairo_restore(c);
+        }
+    }
+    return false;
 }
 
 void TerminalWindow::scheduleDropSettings() {
@@ -1020,7 +1095,11 @@ void TerminalWindow::showSettings() {
     }
     if (!settings_) {
         settings_ = std::make_unique<SettingsDialog>(*this, cur);
-        settings_->signal_hide().connect([this] { scheduleDropSettings(); });
+        settings_->signal_hide().connect([this] {
+            scheduleDropSettings();
+            if (!closing_ && get_visible() && view_ && (!gallery_ || !gallery_->get_visible()))
+                view_->grabTerminalFocus();
+        });
     } else {
         settings_->load(cur);
     }

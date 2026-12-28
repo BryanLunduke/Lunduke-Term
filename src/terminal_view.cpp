@@ -666,6 +666,7 @@ void TerminalView::setProfile(const std::string& id) {
     if (!p) return;
     const bool switched = profile_.id != id;
     profile_ = *p;
+    opts_.profile = profile_.id;
     applyTubeOverrides(profile_, opts_.tube);
     zoomPx_ = 0;  // perf step 1: a new profile starts at its own size
     if (opts_.effects < 0) effectsOn_ = profile_.effects;
@@ -747,18 +748,21 @@ void TerminalView::chooseMode() {
     if (m != Mode::Gl) ensureSrcSurface();
     syncCpuOutput();
     const bool hadFocus = area_.has_focus() || (gl_ && gl_->has_focus());
-    // LCOS#220: while the right-click menu is up it holds the keyboard, so neither drawing
-    // widget has_focus(), although the terminal had the focus before the menu opened. The
-    // window still names that widget (or nothing, if it was hidden) as its focus widget, so
-    // give the keyboard back to the terminal unless another widget (the Find entry, say) has it.
-    bool menuTookFocus = false;
-    if (!hadFocus && menu_.get_visible()) {
-        Gtk::Widget* f = nullptr;
-        if (auto* top = dynamic_cast<Gtk::Window*>(get_toplevel())) f = top->get_focus();
-        menuTookFocus = !f || f == &area_ || (gl_ && f == static_cast<Gtk::Widget*>(gl_.get())) || f->is_ancestor(menu_) ||
-                        dynamic_cast<Gtk::MenuItem*>(f) != nullptr;
+    // LCOS#220 & #37: while a menu or a separate dialog (Profile Gallery / Preferences) is up,
+    // neither drawing widget has_focus(), yet the toplevel still remembers one of them (or
+    // nothing, if it was just hidden) as its focus widget. Move that focus widget to the
+    // newly shown drawing widget unless another widget in this window (the Find entry) holds it.
+    bool preserveTerminalFocus = false;
+    if (!hadFocus) {
+        if (auto* top = dynamic_cast<Gtk::Window*>(get_toplevel())) {
+            Gtk::Widget* f = top->get_focus();
+            const bool onDraw = !f || f == &area_ || (gl_ && f == static_cast<Gtk::Widget*>(gl_.get()));
+            const bool onMenu = f && menu_.get_visible() &&
+                                (f->is_ancestor(menu_) || dynamic_cast<Gtk::MenuItem*>(f) != nullptr);
+            preserveTerminalFocus = onDraw || onMenu;
+        }
     }
-    const bool refocus = hadFocus || menuTookFocus;
+    const bool refocus = hadFocus || preserveTerminalFocus;
     mode_ = m;
     if (m == Mode::Gl && gl_) {
         gl_->show();
@@ -1017,7 +1021,9 @@ void TerminalView::layoutGrid() {
         scrollOffset_ = std::min(scrollOffset_, static_cast<int>(session_->scrollbackSize()));
         if (!searchQuery_.empty()) refreshSearch();  // reflow moved the matches too
         invalidateHoverScan();
+        if (hadGridLayout_) signalGridResized.emit(cols, rows);
     }
+    hadGridLayout_ = true;
 }
 
 void TerminalView::allocateSurfaces() {
@@ -1930,6 +1936,7 @@ void TerminalView::ensureWriteWatch() {
 }
 
 void TerminalView::sendKeyInput() {
+    if (sel_.active()) clearSelection();
     snapToBottom();
     noteBlinkActivity();
     noteUserActivity();
@@ -2161,7 +2168,7 @@ void TerminalView::buildContextMenu() {
     menu_.append(menuOpenLink_);
     menu_.append(menuCopyLink_);
     menu_.append(menuLinkSep_);
-    for (Gtk::MenuItem* m : {&menuCopy_, &menuPaste_, &menuSelectAll_}) menu_.append(*m);
+    for (Gtk::MenuItem* m : {&menuCopy_, &menuPaste_, &menuSelectAll_, &menuSelectAllBuffer_}) menu_.append(*m);
     sep();
     menu_.append(menuNewWindow_);
     menu_.append(menuFind_);
@@ -2189,7 +2196,8 @@ void TerminalView::buildContextMenu() {
     });
     menuCopy_.signal_activate().connect([this] { copyClipboard(); });
     menuPaste_.signal_activate().connect([this] { pasteClipboard(false); });
-    menuSelectAll_.signal_activate().connect([this] { selectAll(); });
+    menuSelectAll_.signal_activate().connect([this] { selectAllInWindow(); });
+    menuSelectAllBuffer_.signal_activate().connect([this] { selectAllInBuffer(); });
     menuNewWindow_.signal_activate().connect([this] { signalNewWindowRequested.emit(); });
     menuFind_.signal_activate().connect([this] { signalFindRequested.emit(); });
     menuEffects_.signal_toggled().connect([this] {
@@ -2314,9 +2322,17 @@ void TerminalView::onDrop(const std::vector<std::string>& uris, const std::strin
 
 bool TerminalView::hasSelection() const { return sel_.active() && sel_.hasText(*session_); }
 
-void TerminalView::selectAll() {
-    const long first = session_->firstLine(), last = session_->endLine() - 1;
-    if (last < first) return;
+void TerminalView::clearSelection() {
+    if (!sel_.active() && selSnapshot_.empty() && selLines_.empty()) return;
+    sel_.clear();
+    selSnapshot_.clear();
+    selLines_.clear();
+    selLinesBase_ = 0;
+    selectionChanged();
+}
+
+void TerminalView::selectLineRange(long first, long last) {
+    if (!session_ || last < first) return;
     sel_.begin(*session_, SelPos{first, 0}, SelectMode::Line);
     sel_.extend(*session_, SelPos{last, std::max(0, session_->cols() - 1)});
     selSnapshot_ = sel_.text(*session_);
@@ -2327,6 +2343,20 @@ void TerminalView::selectAll() {
     else sel_.clear();
     selectionChanged();
 }
+
+void TerminalView::selectAllInWindow() {
+    if (!session_) return;
+    const long first = std::max(session_->firstLine(), session_->topLine() - scrollOffset_);
+    const long last = std::min(session_->endLine() - 1, first + std::max(1, session_->rows()) - 1);
+    selectLineRange(first, last);
+}
+
+void TerminalView::selectAllInBuffer() {
+    if (!session_) return;
+    selectLineRange(session_->firstLine(), session_->endLine() - 1);
+}
+
+void TerminalView::selectAll() { selectAllInWindow(); }
 
 bool TerminalView::onButtonRelease(GdkEventButton* ev) {
     int row, col;
