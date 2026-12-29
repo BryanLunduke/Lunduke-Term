@@ -5,6 +5,7 @@
 // preset switch resizes an untouched window to the new preset's default size, but not a
 // maximized, fullscreen or user-resized one. Needs an X display; skipped without one.
 #include "sanitizer.hpp"
+#include "cli.hpp"
 #include "grid_painter.hpp"
 #include "profiles.hpp"
 #include "selection.hpp"
@@ -16,6 +17,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
+#include <vector>
 #include <functional>
 #include <string>
 
@@ -316,6 +319,203 @@ static void testSwitchResize() {
     }
 }
 
+// ---- 4. 1.1.0-8: restoring, --geometry, and internal bar changes ----
+static bool hasSize(TerminalWindow& w, int width, int height) {
+    int cw = 0, ch = 0;
+    w.get_size(cw, ch);
+    return cw == width && ch == height;
+}
+
+static void expectCommodore(Win& o, const char* label) {
+    TerminalWindow& w = *o.w;
+    TerminalView& v = *o.v;
+    v.setProfile("commodore-1702");
+    int tw = 0, th = 0;
+    target(w, v, tw, th);
+    const bool ok = waitFor([&] {
+        return hasSize(w, tw, th) && v.session().cols() == 40 && v.session().rows() == 25;
+    }, ltermWaitMs(3000, 10000));
+    pump(100);
+    int cw = 0, ch = 0;
+    w.get_size(cw, ch);
+    std::printf("%s: -> commodore-1702 window %dx%d (target %dx%d) grid %dx%d userSized=%d\n", label, cw, ch,
+                tw, th, v.session().cols(), v.session().rows(), w.userSized() ? 1 : 0);
+    CHECK(ok);
+    CHECK(!w.userSized());
+    const FontPick f = profileFont(*findProfile("commodore-1702"));
+    if (!f.fallback) CHECK(cw == 750 && ch == 598);
+}
+
+static void testRestoreAndManualResize() {
+    const int waitMs = ltermWaitMs(3000, 10000);
+    for (const bool full : {false, true}) {
+        const char* label = full ? "fullscreen then restore" : "maximize then restore";
+        Win o;
+        openWin(o, "amber");
+        CHECK(o.v != nullptr);
+        if (!o.v) continue;
+        TerminalWindow& w = *o.w;
+        int aw = 0, ah = 0;
+        w.get_size(aw, ah);
+        auto expanded = [&] { return full ? w.fullscreenState() : w.is_maximized(); };
+        if (full) w.fullscreen();
+        else w.maximize();
+        const bool entered = waitFor([&] { return expanded() && !hasSize(w, aw, ah); },
+                                     maxedSeen ? waitMs : 800);
+        if (!entered && !maxedSeen) {
+            std::printf("%s: no window manager answered, skipped\n", label);
+            w.closeTerminal();
+            pump(100);
+            continue;
+        }
+        CHECK(entered);
+        pump(200);
+        // Switching while still expanded must leave the window expanded.
+        o.v->setProfile("green");
+        pump(300);
+        CHECK(expanded());
+
+        if (full) w.unfullscreen();
+        else w.unmaximize();
+        CHECK(waitFor([&] { return !expanded() && hasSize(w, aw, ah); }, waitMs));
+        pump(300);
+        CHECK(!w.userSized());
+        expectCommodore(o, label);
+
+        // A genuine manual resize after restoring still fixes the user's size.
+        w.resize(900, 600);
+        CHECK(waitFor([&] { return hasSize(w, 900, 600) && w.userSized(); }, waitMs));
+        pump(200);
+        CHECK(w.userSized());
+        o.v->setProfile("amber");
+        pump(600);
+        CHECK(hasSize(w, 900, 600));
+
+        // Maximizing or fullscreening and restoring keeps that manual choice.
+        if (full) w.fullscreen();
+        else w.maximize();
+        CHECK(waitFor([&] { return expanded() && !hasSize(w, 900, 600); }, waitMs));
+        pump(200);
+        if (full) w.unfullscreen();
+        else w.unmaximize();
+        CHECK(waitFor([&] { return !expanded() && hasSize(w, 900, 600); }, waitMs));
+        pump(200);
+        CHECK(w.userSized());
+        o.v->setProfile("commodore-1702");
+        pump(600);
+        CHECK(hasSize(w, 900, 600));
+        w.closeTerminal();
+        pump(100);
+    }
+    {
+        // A genuine manual resize on a fresh window.
+        Win o;
+        openWin(o, "amber");
+        CHECK(o.v != nullptr);
+        if (o.v) {
+            TerminalWindow& w = *o.w;
+            w.resize(860, 560);
+            CHECK(waitFor([&] { return hasSize(w, 860, 560) && w.userSized(); }, waitMs));
+            CHECK(w.userSized());
+            for (const char* id : {"commodore-1702", "amber"}) {
+                o.v->setProfile(id);
+                pump(500);
+                CHECK(hasSize(w, 860, 560));
+                CHECK(w.userSized());
+            }
+            w.closeTerminal();
+            pump(100);
+        }
+    }
+}
+
+static void testGeometrySwitch() {
+    for (const char* spec : {"100x30", "100x30+20+20", "+20+20"}) {
+        Geometry g;
+        CHECK(parseGeometry(spec, g));
+        const bool explicitSize = g.cols > 0 && g.rows > 0;
+        Win o;
+        ViewOptions opts;
+        opts.profile = "amber";
+        opts.crtAnimation = false;
+        opts.command = {"/bin/sh", "-c", "exec sleep 60"};
+        if (explicitSize) {
+            opts.tube.gridCols = g.cols;
+            opts.tube.gridRows = g.rows;
+        }
+        o.w = std::make_unique<TerminalWindow>(opts);
+        o.w->settingsFile = "/dev/null";
+        o.w->noteGeometrySize(g.cols, g.rows);
+        const WindowSize s = defaultClientSize(opts, o.w->menubarHeight());
+        o.w->set_default_size(s.width, s.height);
+        if (g.hasPosition) o.w->move(g.x, g.y);
+        o.w->show();
+        o.v = o.w->start();
+        pump(400);
+        CHECK(o.v != nullptr);
+        if (o.v) {
+            TerminalWindow& w = *o.w;
+            CHECK(w.userSized() == explicitSize);
+            int aw = 0, ah = 0;
+            w.get_size(aw, ah);
+            if (explicitSize) {
+                for (const char* id : {"commodore-1702", "amber"}) {
+                    o.v->setProfile(id);
+                    pump(600);
+                    int cw = 0, ch = 0;
+                    w.get_size(cw, ch);
+                    std::printf("--geometry %s: -> %-15s window %dx%d (initial %dx%d)\n", spec, id, cw, ch, aw, ah);
+                    CHECK(cw == aw && ch == ah);
+                    CHECK(w.userSized());
+                }
+            } else {
+                expectCommodore(o, "--geometry position only");
+            }
+        }
+        o.w->closeTerminal();
+        pump(100);
+    }
+}
+
+static void testBarToggleHud() {
+    Win o;
+    openWin(o, "modern");  // wide enough for the Find bar without widening the window
+    CHECK(o.v != nullptr);
+    if (!o.v) return;
+    TerminalWindow& w = *o.w;
+    TerminalView& v = *o.v;
+    int aw = 0, ah = 0;
+    w.get_size(aw, ah);
+    const std::vector<std::pair<const char*, std::function<void()>>> actions = {
+        {"hide menubar", [&] { w.setMenubarShown(false, false); }},
+        {"show menubar", [&] { w.setMenubarShown(true, false); }},
+        {"show find", [&] { w.showSearch(); }},
+        {"show find again", [&] { w.showSearch(); }},
+        {"hide find", [&] { w.hideSearch(); }},
+    };
+    for (const auto& action : actions) {
+        const int before = v.session().rows();
+        action.second();
+        bool shown = w.resizeHudVisible();
+        const gint64 end = g_get_monotonic_time() + 550 * 1000;
+        while (g_get_monotonic_time() < end) {
+            pump(10);
+            shown = shown || w.resizeHudVisible();
+        }
+        std::printf("%s: rows %d -> %d hud=%d\n", action.first, before, v.session().rows(), shown ? 1 : 0);
+        CHECK(!shown);
+        CHECK(hasSize(w, aw, ah));
+        if (std::string(action.first) != "show find again") CHECK(v.session().rows() != before);
+    }
+    CHECK(!w.userSized());
+    // Once the brief suppression ends, a real resize shows the HUD again.
+    w.resize(900, 600);
+    CHECK(waitFor([&] { return w.resizeHudVisible(); }, ltermWaitMs(3000, 10000)));
+    CHECK(w.userSized());
+    w.closeTerminal();
+    pump(100);
+}
+
 int main(int argc, char** argv) {
     if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) {
         std::printf("preset_size_test: no display, skipped\n");
@@ -326,6 +526,9 @@ int main(int argc, char** argv) {
     testDefaultSizes();
     testClamp();
     testSwitchResize();
+    testRestoreAndManualResize();
+    testGeometrySwitch();
+    testBarToggleHud();
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("preset_size_test: all passed\n");
     return failures ? 1 : 0;

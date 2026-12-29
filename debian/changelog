@@ -1,3 +1,18 @@
+lunduke-terminal (1.1.0-8) unstable; urgency=medium
+
+  * Keep resizing on preset switches after a maximized or fullscreen window is
+    restored; only a size chosen by the user stops it.
+  * Keep the requested window size across preset switches when --geometry
+    gives columns and rows, the same as --size.
+  * Let packaging/build-deb.sh build any Debian revision of the current
+    upstream version.
+  * Document Ctrl+Shift+A (Select All in Window) and Ctrl+Alt+Shift+A
+    (Select All in Buffer) in --help and the README.
+  * Do not show the resize HUD when the menubar or the Find bar is shown or
+    hidden.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Mon, 28 Dec 2026 18:06:40 -0600
+
 lunduke-terminal (1.1.0-7) unstable; urgency=medium
 
   * Open the six oversized display presets at a smaller integer pixel-font

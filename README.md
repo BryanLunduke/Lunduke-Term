@@ -123,7 +123,7 @@ An unknown option exits with status 2, and so does a bad value for `--renderer`,
 or `--effects-quality`; other option values are not checked.
 A press on the bezel neither selects nor is reported to the application; a drag that leaves the
 glass clamps to the edge cells.
-Right-click opens a menu with Copy (greyed out without a selection), Paste, Select All, New Window,
+Right-click opens a menu with Copy (greyed out without a selection), Paste, Select All in Window, Select All in Buffer, New Window,
 Find, Profile, CRT Effects, Effects Intensity, zoom, Fullscreen, Show Menubar and Preferences. Over a URL or OSC 8 hyperlink the menu also shows Open Link and Copy Link. When the
 application uses the mouse, Shift+right-click opens it. Dropping files types their shell-quoted paths;
 dropping text pastes it (with the same confirmation as a paste).
@@ -134,7 +134,7 @@ back toward it), Ctrl+0 (keypad 0) goes back to the profile's size, or to the
 ignore it) and starts again at 0 when the profile or the font size is changed. Ctrl+Shift+E toggles effects, Ctrl+Shift+P cycles the profiles (built-in, then custom), Ctrl+Shift+C/V copy/paste,
 Shift+PgUp/PgDn/Home/End scroll back, Shift+Insert or middle-click pastes PRIMARY, Shift bypasses
 mouse reporting. Windows: Ctrl+Shift+N opens a new window, Ctrl+Shift+W (or Ctrl+Shift+Q) closes this one
-(asking first if a program other than the shell runs in it), Ctrl+Shift+A selects all, Ctrl+Shift+M shows or hides the
+(asking first if a program other than the shell runs in it), Ctrl+Shift+A selects all in the window, Ctrl+Alt+Shift+A selects all in the buffer, Ctrl+Shift+M shows or hides the
 menubar; a hidden or minimized window does not animate. Search: Ctrl+Shift+F opens the search bar over the scrollback
 (matches highlighted, current one in orange, "N of M"); Enter goes to the next older match,
 Shift+Enter to the newer one, Escape closes. Match case, Whole word and Regex are toggles on the bar; an invalid regex shows "Invalid regex". File > Save Scrollback... (Ctrl+Shift+Alt+S) writes plain text or HTML with colours. Settings: Ctrl+Shift+S opens a dialog for profile,

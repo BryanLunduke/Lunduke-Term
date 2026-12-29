@@ -379,6 +379,29 @@ TerminalWindow::TerminalWindow(const ViewOptions& opts, const std::string& title
     signal_window_state_event().connect([this](GdkEventWindowState* e) {
         iconified_ = (e->new_window_state & (GDK_WINDOW_STATE_ICONIFIED | GDK_WINDOW_STATE_WITHDRAWN)) != 0;
         fullscreen_ = (e->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+        const int managed = GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN;
+        if (e->changed_mask & managed) {
+            const bool nowManaged = (e->new_window_state & managed) != 0;
+            if (nowManaged && !managedState_) {
+                // Some window managers resize before reporting that the window is maximized
+                // or fullscreen. That earlier resize was not chosen by the user.
+                if (resizeCandidateAtUs_ > 0 &&
+                    g_get_monotonic_time() - resizeCandidateAtUs_ <= 1500 * 1000 &&
+                    isExpandedSize(fullscreen_)) {
+                    userSized_ = resizeCandidatePreviousUserSized_;
+                    normalW_ = resizeCandidatePreviousW_;
+                    normalH_ = resizeCandidatePreviousH_;
+                }
+            }
+            if (nowManaged) {
+                restorePending_ = false;
+            } else if (managedState_) {
+                // The restored configure event may also arrive before or after this state event.
+                restorePending_ = normalW_ > 0 && (lastW_ != normalW_ || lastH_ != normalH_);
+            }
+            managedState_ = nowManaged;
+            resizeCandidateAtUs_ = 0;
+        }
         updateVisibility();
         syncMenus();
         return false;
@@ -776,6 +799,7 @@ void TerminalWindow::setMenubarShown(bool shown, bool save) {
         syncMenus();
         return;
     }
+    suppressResizeHudBriefly();
     if (shown) menubar_.show();
     else menubar_.hide();
     opts_.menubar = shown;
@@ -863,6 +887,7 @@ bool TerminalWindow::onAnimDraw(const Cairo::RefPtr<Cairo::Context>& cr) {
 // ---- search ----
 
 void TerminalWindow::showSearch() {
+    if (!searchBox_.get_visible()) suppressResizeHudBriefly();
     searchBox_.show();
     entry_.grab_focus();
     entry_.select_region(0, -1);
@@ -870,6 +895,7 @@ void TerminalWindow::showSearch() {
 }
 
 void TerminalWindow::hideSearch() {
+    if (searchBox_.get_visible()) suppressResizeHudBriefly();
     searchBox_.hide();
     if (view_) {
         view_->clearSearch();
@@ -2056,6 +2082,30 @@ void TerminalWindow::noteProgrammaticSize(int w, int h) {
     progAtUs_ = g_get_monotonic_time();
 }
 
+void TerminalWindow::suppressResizeHudBriefly() {
+    if (!view_ || closing_ || !get_mapped()) return;
+    view_->setResizeHudSuppressed(true);
+    hudUnsuppress_.disconnect();
+    hudUnsuppress_ = Glib::signal_timeout().connect(
+        [this] {
+            if (view_) view_->setResizeHudSuppressed(false);
+            return false;
+        },
+        400);
+}
+
+bool TerminalWindow::isExpandedSize(bool full) {
+    auto gw = get_window();
+    if (!gw) return false;
+    auto mon = Gdk::Display::get_default()->get_monitor_at_window(gw);
+    if (!mon) return false;
+    Gdk::Rectangle r;
+    if (full) mon->get_geometry(r);
+    else mon->get_workarea(r);
+    // Allow for the window manager's titlebar and borders (or client-side shadows).
+    return std::abs(lastW_ - r.get_width()) <= 100 && std::abs(lastH_ - r.get_height()) <= 140;
+}
+
 bool TerminalWindow::on_configure_event(GdkEventConfigure* ev) {
     const bool first = !sizeSeen_;
     const bool changed = !first && (ev->width != lastW_ || ev->height != lastH_);
@@ -2073,10 +2123,29 @@ bool TerminalWindow::on_configure_event(GdkEventConfigure* ev) {
             return Gtk::Window::on_configure_event(ev);  // intermediate step of our resize
         }
     }
-    if (changed && !ours && progW_ == 0 && get_mapped()) {
-        // Not a size we asked for. Maximize / fullscreen / tile states are tracked separately.
-        const bool special = is_maximized() || fullscreen_;
-        if (!special) userSized_ = true;
+    const bool special = is_maximized() || fullscreen_;
+    bool restored = false;
+    if (changed && !special && restorePending_) {
+        // The window manager put the window back to its normal size.
+        restored = ev->width == normalW_ && ev->height == normalH_;
+        restorePending_ = false;
+    }
+    if (changed) {
+        resizeCandidateAtUs_ = 0;
+        if (!ours && progW_ == 0 && get_mapped()) {
+            // Not a size we asked for. Maximize / fullscreen / tile states are tracked separately.
+            if (!special && !restored) {
+                resizeCandidateAtUs_ = g_get_monotonic_time();
+                resizeCandidatePreviousUserSized_ = userSized_;
+                resizeCandidatePreviousW_ = normalW_;
+                resizeCandidatePreviousH_ = normalH_;
+                userSized_ = true;
+            }
+        }
+    }
+    if (!special && progW_ == 0) {
+        normalW_ = ev->width;
+        normalH_ = ev->height;
     }
     return Gtk::Window::on_configure_event(ev);
 }
