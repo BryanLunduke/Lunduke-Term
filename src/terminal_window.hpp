@@ -139,6 +139,10 @@ public:
     std::string resizeHudText() const;
     // Tests: the window counts as sized by the user (--size).
     void noteExplicitSize(bool on) { userSized_ = on; }
+    // --geometry COLSxROWS chooses a size; a position-only --geometry +X+Y does not.
+    void noteGeometrySize(int cols, int rows) {
+        if (cols > 0 && rows > 0) noteExplicitSize(true);
+    }
     bool userSized() const { return userSized_; }
 
 protected:
@@ -207,6 +211,14 @@ private:
     // user sized the window (drag, --size), maximized or fullscreened it.
     void onProfileSwitched();
     void noteProgrammaticSize(int w, int h);
+    void suppressResizeHudBriefly();
+    bool isExpandedSize(bool full);
+    bool managedState_ = false;
+    gint64 resizeCandidateAtUs_ = 0;  // a resize that may turn out to be a WM maximize/fullscreen
+    bool resizeCandidatePreviousUserSized_ = false;
+    int resizeCandidatePreviousW_ = 0, resizeCandidatePreviousH_ = 0;
+    int normalW_ = 0, normalH_ = 0;  // last normal (neither maximized nor fullscreen) client size
+    bool restorePending_ = false;   // left maximized/fullscreen; waiting for the restored size
     bool userSized_ = false;       // the user chose the size: --size, or a resize we did not make
     bool sizeSeen_ = false;
     int lastW_ = 0, lastH_ = 0;     // last configured client size

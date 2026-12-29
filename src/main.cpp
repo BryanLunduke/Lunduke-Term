@@ -130,7 +130,8 @@ const char kUsage[] =
     "Keys:\n"
     "  Ctrl+Shift+N / Ctrl+Shift+W   new window / close window\n"
     "  Ctrl+Shift+M                  show or hide the menubar\n"
-    "  Ctrl+Shift+A                  select all\n"
+    "  Ctrl+Shift+A                  select all in window\n"
+    "  Ctrl+Alt+Shift+A              select all in buffer\n"
     "  Ctrl+Shift+F                  search the scrollback\n"
     "  Ctrl+Shift+S                  settings\n"
     "  Ctrl+Shift+C / Ctrl+Shift+V   copy / paste (Shift+Insert pastes the primary selection)\n"
@@ -520,6 +521,7 @@ void attachWindow(AppRuntime& rt, Launch L) {
         L.h = s.height + win->menubarHeight();
     }
     if (L.sizeSet) win->noteExplicitSize(true);  // --size: a preset switch keeps this size
+    if (L.hasGeometry) win->noteGeometrySize(L.geometry.cols, L.geometry.rows);
     win->set_default_size(L.w, L.h);
     if (L.hasGeometry) placeWindow(*win, L.geometry, L.w, L.h);
     if (L.maximize) win->maximize();
